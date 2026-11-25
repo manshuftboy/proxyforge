@@ -1,0 +1,25 @@
+# proxyforge — botguard (nginx *server* context).
+# Installed to /etc/nginx/proxyforge/botguard/server.conf and pulled into the
+# cover vhost by roles/edge via:
+#     include /etc/nginx/proxyforge/botguard/*.conf;
+# A glob include tolerates our absence, so edge keeps working without botguard.
+#
+# Everything here answers 444: close the socket, no status line, no body, no
+# server header. A scanner learns nothing, and nginx does the least work.
+
+# known scanners / exploit tools / AI crawlers / leak crawlers
+if ($pf_ua_blocked) { return 444; }
+
+# secret files, admin panels, exploit endpoints, dumps
+if ($pf_path_blocked) { return 444; }
+
+# per-IP budget (burst from botguard.burst); silent drop when exceeded
+limit_req zone=pf_general burst={{ botguard.burst }} nodelay;
+
+# slow bucket for generic HTTP clients (curl, python-requests, ...)
+limit_req zone=pf_tools burst=5 nodelay;
+
+limit_conn pf_conn 20;
+
+limit_req_status  444;
+limit_conn_status 444;

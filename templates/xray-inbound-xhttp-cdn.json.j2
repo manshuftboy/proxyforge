@@ -1,0 +1,26 @@
+{
+  "tag": "xhttp-in",
+  "listen": "127.0.0.1",
+  "port": {{ port.xhttp }},
+  "protocol": "vless",
+  "settings": {
+    "clients": [
+      {
+        "id": "{{ xray.uuid }}",
+        "email": "{{ subscription.title }}-xhttp"
+      }
+    ],
+    "decryption": "none"
+  },
+  "streamSettings": {
+    "network": "xhttp",
+    "security": "none",
+    "xhttpSettings": {
+      "path": "{{ xhttp.path }}",
+      "mode": "{{ xhttp.mode }}"
+    }
+  },
+  "sniffing": {
+    "enabled": false
+  }
+}

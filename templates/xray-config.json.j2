@@ -1,0 +1,50 @@
+# proxyforge — one Xray instance, two inbounds, both on loopback.
+# Rendered from config/config.yaml by scripts/render.sh, then assembled by
+# roles/xray/install.sh (which injects the REALITY private key from keys.dir).
+#
+# This instance NEVER binds a public port. roles/edge owns :443 and forwards
+# the REALITY subdomain here; the XHTTP inbound is reached through nginx/CDN.
+# So this file can coexist with any panel-managed Xray on the same host.
+{
+  "log": {
+    "loglevel": "warning",
+    "access": "none",
+    "error": "/var/log/proxyforge-xray/error.log"
+  },
+  "inbounds": [
+@@INBOUND_REALITY@@,
+@@INBOUND_XHTTP@@
+  ],
+  "outbounds": [
+    {
+      "tag": "direct",
+      "protocol": "freedom",
+      "settings": {
+        "domainStrategy": "UseIPv4"
+      }
+    },
+    {
+      "tag": "block",
+      "protocol": "blackhole"
+    }
+  ],
+  "routing": {
+    "domainStrategy": "AsIs",
+    "rules": [
+      {
+        "type": "field",
+        "ip": [
+          "127.0.0.0/8",
+          "10.0.0.0/8",
+          "172.16.0.0/12",
+          "192.168.0.0/16",
+          "169.254.0.0/16",
+          "::1/128",
+          "fc00::/7",
+          "fe80::/10"
+        ],
+        "outboundTag": "block"
+      }
+    ]
+  }
+}

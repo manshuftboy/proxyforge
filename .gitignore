@@ -1,0 +1,11 @@
+# generated at bootstrap time — never commit
+config/config.yaml
+config/config.yaml.bak.*
+config/keys/
+
+# rendered output
+build/
+*.err
+
+# transient role cache (subscription manifest)
+.cache-subscription/

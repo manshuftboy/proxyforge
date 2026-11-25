@@ -1,0 +1,83 @@
+# proxyforge — masquerade site (nginx *http* context).
+# Rendered from config/config.yaml by scripts/render.sh. Do not edit by hand.
+#
+# What a prober must see:
+#   - real SNI of the proxy domain -> a complete, boring website with a valid cert
+#   - unknown SNI or a bare IP     -> handshake rejected, no certificate, no hostname
+#
+# The cover site never listens on the public port; it is reached only from
+# loopback, via the edge router or via Xray REALITY's `dest`.
+
+# ---------------------------------------------------------------------------
+# 1) Port 80: ACME challenge + redirect.
+#    Deliberately NOT a default_server: pre-existing sites on this host and
+#    their :80 handling stay exactly as they are.
+# ---------------------------------------------------------------------------
+server {
+    listen 80;
+    server_name {{ domain.proxy }};
+    server_tokens off;
+
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/proxyforge-cover/acme;
+        default_type text/plain;
+        try_files $uri =404;
+    }
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+# ---------------------------------------------------------------------------
+# 2) The cover site itself (loopback only, real certificate).
+# ---------------------------------------------------------------------------
+server {
+    listen 127.0.0.1:{{ port.masq }} ssl;
+    http2 on;                     #PF-H2 (needs nginx >= 1.25.1; stripped otherwise)
+    server_name {{ domain.proxy }};
+    server_tokens off;
+
+    ssl_certificate     {{ tls.certFile }};
+    ssl_certificate_key {{ tls.keyFile }};
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers off;
+    ssl_session_tickets off;
+    ssl_stapling on;              #PF-OCSP
+    ssl_stapling_verify on;       #PF-OCSP
+    # Smaller TLS records than the 16k default: sizes closer to a real browser.
+    ssl_buffer_size 4k;           #PF-DRS
+
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy no-referrer always;
+    add_header X-Frame-Options SAMEORIGIN always;
+
+    root /var/www/proxyforge-cover/html;
+    index index.html;
+    error_page 404 /404.html;
+
+    # Scanner noise: no page, no header, no body. Close the socket.
+    location ~ /\.(env|git|aws|ssh|svn|hg)      { return 444; }
+    location ~* \.(php|asp|aspx|jsp|cgi|sh)$    { return 444; }
+    location ~* ^/(wp-login\.php|xmlrpc\.php|wp-admin/|admin\.php|\.well-known/pki-validation/) { return 444; }
+
+    location = /404.html { internal; }
+    location / { try_files $uri $uri/ =404; }
+
+    # botguard rules live in a separate role. The glob tolerates the directory
+    # being absent, so edge works with or without roles/botguard installed.
+    include /etc/nginx/proxyforge/botguard/*.conf;
+}
+
+# ---------------------------------------------------------------------------
+# 3) Anything that is not the configured name.
+#    ssl_reject_handshake refuses the TLS handshake before a certificate is
+#    chosen, so no hostname leaks and no self-signed cert is ever presented.
+#    This block MUST stay last and MUST NOT contain ssl_certificate*.
+# ---------------------------------------------------------------------------
+server {
+    listen 127.0.0.1:{{ port.masq }} ssl default_server;
+    server_name _;
+    ssl_reject_handshake on;
+    return 444;
+}

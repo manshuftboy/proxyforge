@@ -1,0 +1,90 @@
+# proxyforge — example configuration.
+# Copy to config/config.yaml (or run scripts/bootstrap.sh) and edit.
+# Flat dotted keys, one per line. Everything here is a PLACEHOLDER.
+# Never commit a real config.yaml or config/keys/.
+
+# --- identity / DNS ---------------------------------------------------------
+# Base domain you control. Apex record (@) is NOT used by this project.
+domain.main: example.com
+# Subdomain used by VLESS+REALITY. Must differ from domain.main (no @ clash).
+domain.proxy: edge.example.com
+# Separate subdomain for the CDN bridge. Must differ from domain.proxy.
+domain.cdn: cdn.example.net
+# Site the server impersonates when it is probed or when realm = selfsteal.
+# Pick TLS1.3 + HTTP/2, high traffic, same ASN as your VPS if possible.
+domain.masquerade: cover.example.org
+
+# --- edge (sole owner of :443) ---------------------------------------------
+edge.listenPort: 443
+edge.acmeEmail: admin@example.com
+
+# --- loopback ports (never exposed) ---------------------------------------
+port.reality: 9443
+port.masq: 8443
+port.xhttp: 9444
+
+# --- reality ---------------------------------------------------------------
+# selfsteal = dest is your own masquerade backend on loopback.
+# remote    = dest is the real domain.masquerade host (requires same-ASN pick).
+reality.destMode: selfsteal
+reality.dest: 127.0.0.1:8443
+# hex, even length, <= 16 chars. bootstrap.sh generates one.
+reality.shortId: 0123456789abcdef
+reality.clientFingerprint: chrome
+reality.minClientVer: 26.3.27
+
+# --- xhttp (CDN bridge) ----------------------------------------------------
+# MUST be random and unique. bootstrap.sh generates one; never ship a default.
+xhttp.path: /change-me-8f3a1c
+xhttp.mode: packet-up
+
+# --- hysteria2 (UDP 443) ---------------------------------------------------
+hysteria.obfs: salamander
+hysteria.portHopping: false
+# obfs makes the server silent without the password: masquerade is TCP-only here.
+hysteria.listenPort: 443
+hysteria.sniGuard: disable
+hysteria.masqueradeUrl: https://cover.example.org/
+hysteria.binPath: /usr/local/bin/hysteria
+hysteria.configPath: /etc/hysteria/proxyforge.yaml
+
+# --- tls -------------------------------------------------------------------
+tls.minVersion: "1.3"
+tls.ocspStapling: true
+# dynamic record sizing parameters applied to nginx edge
+tls.drsEnable: true
+# Certificate served by the masquerade site (real ACME cert for domain.proxy).
+tls.certFile: /etc/letsencrypt/live/edge.example.com/fullchain.pem
+tls.keyFile: /etc/letsencrypt/live/edge.example.com/privkey.pem
+
+# --- botguard --------------------------------------------------------------
+botguard.rate: 10r/s
+botguard.burst: 20
+# Only these CIDRs may set the client IP via real_ip (e.g. your CDN ranges).
+# Empty means: use the socket address only — safest default.
+botguard.trustedCidrs: ""
+# Header used only when trustedCidrs is non-empty.
+botguard.realIpHeader: x-forwarded-for
+
+# --- xray ------------------------------------------------------------------
+# UUID for the VLESS clients (bootstrap.sh generates one).
+xray.uuid: 00000000-0000-0000-0000-000000000000
+xray.binPath: /usr/local/bin/xray
+xray.configPath: /usr/local/etc/xray/proxyforge.json
+
+# --- subscription ----------------------------------------------------------
+subscription.title: proxyforge
+subscription.baseUrl: https://example.com/sub
+# Comma-separated client names (each gets a separate bundle), optional.
+subscription.clients: alice,bob
+# Secret path segment guarding the endpoint. bootstrap.sh generates a random one;
+# never commit a real value here.
+subscription.auth: change-me-sub-9f4b2d
+
+# --- paths -----------------------------------------------------------------
+keys.dir: config/keys
+
+# --- verify ----------------------------------------------------------------
+verify.requireCleanIp: true
+# Port the anti-disclosure probes hit (random-SNI / direct-IP). Default 443.
+verify.probePort: 443

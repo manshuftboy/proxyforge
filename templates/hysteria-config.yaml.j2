@@ -1,0 +1,66 @@
+# proxyforge — Hysteria 2 server (QUIC over UDP).
+# Rendered from config/config.yaml by scripts/render.sh, then finished by
+# roles/hysteria/install.sh: passwords are injected from keys.dir and the
+# blocks that do not apply are removed. Do not edit the rendered copy.
+#
+# UDP only. It shares nothing with the TCP path: roles/edge owns :443/tcp,
+# this owns the UDP port. No firewall or NAT rules are applied by this role.
+
+listen: :{{ hysteria.listenPort }}
+
+tls:
+  cert: {{ tls.certFile }}
+  key: {{ tls.keyFile }}
+  # disable = accept any SNI, dns-san = SNI must match a SAN, strict = exact.
+  # Behind a port-hopper or a shared port, strict is fragile: disable is the
+  # documented starting point for self-hosted nodes.
+  sniGuard: {{ hysteria.sniGuard }}
+  alpn:
+    - h3
+
+auth:
+  type: password
+  password: "@@HY2_PASSWORD@@"
+
+#PF-OBFS-BEGIN
+# Packet obfuscation. salamander XORs every QUIC packet with a keyed BLAKE2b
+# stream, so the flow carries no QUIC markers at all; gecko additionally splits
+# and pads the first datagrams so their sizes reveal nothing.
+obfs:
+  type: {{ hysteria.obfs }}
+  {{ hysteria.obfs }}:
+    password: "@@HY2_OBFS_PASSWORD@@"#PF-OBFS-END
+
+#PF-MASQ-BEGIN
+# Masquerade is only meaningful while packets still look like HTTP/3. With obfs
+# enabled the server is silent without the obfs password, so serving a cover
+# site would be dead code: this block is removed when obfs != none.
+masquerade:
+  type: proxy
+  proxy:
+    url: {{ hysteria.masqueradeUrl }}
+    rewriteHost: true
+#PF-MASQ-END
+
+# QUIC windows: high enough that a lossy mobile path does not stall, bounded so
+# one client cannot pin the machine's memory.
+quic:
+  initStreamReceiveWindow: 8388608
+  maxStreamReceiveWindow: 8388608
+  initConnReceiveWindow: 20971520
+  maxConnReceiveWindow: 20971520
+  maxIdleTimeout: 30s
+  keepAlivePeriod: 10s
+
+# Client-declared bandwidth is trusted by default; the ACL below blocks the
+# obvious internal ranges so the node cannot be used to reach its own network.
+acl:
+  inline:
+    - reject(127.0.0.0/8)
+    - reject(10.0.0.0/8)
+    - reject(172.16.0.0/12)
+    - reject(192.168.0.0/16)
+    - reject(169.254.0.0/16)
+    - reject(::1/128)
+    - reject(fc00::/7)
+    - reject(fe80::/10)

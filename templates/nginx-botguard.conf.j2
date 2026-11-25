@@ -1,0 +1,46 @@
+# proxyforge — botguard (nginx *http* context).
+# Rendered from config/config.yaml by scripts/render.sh, then filled by
+# roles/botguard/install.sh: marker lines (see maps/README.md) are replaced by
+# rules taken from roles/botguard/maps/*.txt. Do not edit the rendered copy.
+#
+# Design note, on purpose: user-agent matching is noise reduction, not a security
+# boundary (any client can send any string). The real controls are the 444 close,
+# the per-IP rate limit, and the path list. A forged browser UA only means the
+# sender is bounded by the general bucket instead of being dropped outright.
+
+# --- client address ---------------------------------------------------------
+# Headers are trusted ONLY from the CIDRs in botguard.trustedCidrs (your CDN).
+# Empty list => nothing is trusted and $binary_remote_addr is the socket peer,
+# so a forged X-Forwarded-For cannot reset a rate-limit bucket.
+#@@REALIP@@
+
+# --- maps: who is asking ----------------------------------------------------
+map $http_user_agent $pf_ua_blocked {
+    default 0;
+    # scanners, exploit kits, leak crawlers
+    #@@UA_SCANNERS@@
+    # AI crawlers (ignored robots.txt; the cover site has nothing to give them)
+    #@@UA_AI@@
+}
+
+map $http_user_agent $pf_ua_tool {
+    default 0;
+    #@@UA_TOOLS@@
+}
+
+# Only tool-like clients carry a rate-limit key; everyone else is exempt from
+# the slow bucket because an empty key is not counted by limit_req.
+map $pf_ua_tool $pf_tool_key {
+    0     "";
+    1     $binary_remote_addr;
+}
+
+map $request_uri $pf_path_blocked {
+    default 0;
+    #@@PATHS@@
+}
+
+# --- rate limits ------------------------------------------------------------
+limit_req_zone  $binary_remote_addr zone=pf_general:16m rate={{ botguard.rate }};
+limit_req_zone  $pf_tool_key        zone=pf_tools:8m    rate=2r/s;
+limit_conn_zone $binary_remote_addr zone=pf_conn:8m;

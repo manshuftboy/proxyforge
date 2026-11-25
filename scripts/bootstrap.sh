@@ -1,0 +1,256 @@
+#!/usr/bin/env bash
+# proxyforge — bootstrap.sh
+# Interactive config generation + key material. Touches nothing but config/.
+# It never edits DNS, firewall rules, NAT or the apex (@) record: it only
+# prints what you must create yourself.
+#
+#   usage: scripts/bootstrap.sh [--force] [--keys-dir DIR]
+#   env overrides: any prompt name, e.g. DOMAIN_MAIN=example.com scripts/bootstrap.sh
+set -euo pipefail
+
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+CFG=$ROOT/config/config.yaml
+FORCE=0
+
+while [ $# -gt 0 ]; do
+  case $1 in
+    --force) FORCE=1; shift ;;
+    --keys-dir) KEYS_DIR_OVERRIDE=$2; shift 2 ;;
+    -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
+    *) printf 'unknown argument: %s\n' "$1" >&2; exit 2 ;;
+  esac
+done
+
+die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+note() { printf '  %s\n' "$*"; }
+
+command -v openssl >/dev/null 2>&1 || die "openssl is required"
+
+if [ -f "$CFG" ] && [ "$FORCE" = 0 ]; then
+  die "$CFG already exists. Re-run with --force (a .bak copy is kept)."
+fi
+
+# ---------------------------------------------------------------- prompts ---
+# Sets the variable named $1. Env var with the same name wins (non-interactive).
+ask() {
+  local name=$1 prompt=$2 def=${3:-} ans envval
+  envval=${!name:-}
+  if [ -n "$envval" ]; then printf -v "$name" '%s' "$envval"; return 0; fi
+  if [ "$def" = "" ]; then
+    printf '%s: ' "$prompt"
+  else
+    printf '%s [%s]: ' "$prompt" "$def"
+  fi
+  IFS= read -r ans || true
+  printf -v "$name" '%s' "${ans:-$def}"
+}
+
+ask_bool() {
+  local name=$1 prompt=$2 def=${3:-true} ans
+  while :; do
+    ask "$name" "$prompt (true/false)" "$def"
+    case ${!name} in
+      true|false) return 0 ;;
+      *) printf '  enter true or false\n' ;;
+    esac
+  done
+}
+
+printf '\nproxyforge bootstrap\n'
+printf 'All values are yours to choose; defaults below are placeholders only.\n\n'
+
+printf -- '-- DNS / identity --\n'
+ask DOMAIN_MAIN      'Base domain (apex @ is not used)' example.com
+ask DOMAIN_PROXY     'REALITY subdomain'                "edge.$DOMAIN_MAIN"
+ask DOMAIN_CDN       'CDN bridge subdomain (own domain)' 'cdn.example.net'
+ask DOMAIN_MASQ      'Masquerade site (TLS1.3+H2, same ASN preferred)' 'cover.example.org'
+ask EDGE_ACME_EMAIL  'ACME contact email'               "admin@$DOMAIN_MAIN"
+
+printf -- '\n-- ports --\n'
+ask EDGE_LISTEN_PORT 'Public TCP port owned by edge'    '443'
+ask PORT_REALITY     'Loopback port for Xray REALITY'   '9443'
+ask PORT_MASQ        'Loopback port for nginx masquerade' '8443'
+ask PORT_XHTTP       'Loopback port for XHTTP'          '9444'
+
+printf -- '\n-- reality --\n'
+ask REALITY_DEST_MODE 'dest mode (selfsteal/remote)'    'selfsteal'
+ask REALITY_FP        'uTLS fingerprint'                'chrome'
+
+printf -- '\n-- hysteria2 --\n'
+ask HYSTERIA_OBFS     'obfs (none/salamander/gecko)'    'salamander'
+ask_bool HYSTERIA_HOP 'enable UDP port hopping'         false
+ask HYSTERIA_PORT     'UDP listen port'                 '443'
+ask HYSTERIA_SNIGUARD 'sniGuard (disable/dns-san/strict)' 'disable'
+ask HYSTERIA_MASQ     'masquerade URL'                  "https://$DOMAIN_MASQ/"
+
+printf -- '\n-- botguard --\n'
+ask BOTGUARD_RATE     'rate limit'                      '10r/s'
+ask BOTGUARD_BURST    'burst'                           '20'
+ask BOTGUARD_CIDRS    'trusted real_ip CIDRs (empty = none)' ''
+
+printf -- '\n-- subscription --\n'
+ask SUB_TITLE         'subscription title'              'proxyforge'
+ask SUB_BASEURL       'subscription base URL'           "https://$DOMAIN_MAIN/sub"
+ask SUB_CLIENTS       'client names (comma separated)'  'alice,bob'
+ask SUB_AUTH          'subscription secret path segment' 'change-me-sub-9f4b2d'
+
+printf -- '\n-- keys --\n'
+ask KEYS_DIR          'key directory'                   "${KEYS_DIR_OVERRIDE:-config/keys}"
+
+# ---------------------------------------------------------------- checks ---
+fail=0
+bad() { printf 'error: %s\n' "$*" >&2; fail=1; }
+
+dn_re='^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
+for v in DOMAIN_MAIN DOMAIN_PROXY DOMAIN_CDN DOMAIN_MASQ; do
+  [[ ${!v} =~ $dn_re ]] || bad "$v is not a valid lowercase domain: ${!v}"
+done
+if [ "$DOMAIN_PROXY" = "$DOMAIN_MAIN" ]; then
+  bad "domain.proxy must be a subdomain, not the apex (avoid @ clash)"
+fi
+if [ "$DOMAIN_CDN" = "$DOMAIN_MAIN" ] || [ "$DOMAIN_CDN" = "$DOMAIN_PROXY" ]; then
+  bad "domain.cdn must be distinct from main/proxy"
+fi
+if [ "$PORT_REALITY" = "$PORT_MASQ" ]; then bad "port.reality and port.masq collide"; fi
+if [ "$PORT_XHTTP" = "$PORT_REALITY" ]; then bad "port.xhttp and port.reality collide"; fi
+if [ "$PORT_XHTTP" = "$PORT_MASQ" ]; then bad "port.xhttp and port.masq collide"; fi
+if [ "$EDGE_LISTEN_PORT" = "$PORT_REALITY" ] || [ "$EDGE_LISTEN_PORT" = "$PORT_MASQ" ]; then
+  bad "edge port must not equal a loopback port"
+fi
+[ "$REALITY_DEST_MODE" = selfsteal ] || [ "$REALITY_DEST_MODE" = remote ] || bad "reality.destMode must be selfsteal or remote"
+case $HYSTERIA_OBFS in none|salamander|gecko) ;; *) bad "hysteria.obfs must be none|salamander|gecko" ;; esac
+[ "$fail" = 0 ] || die "configuration rejected, nothing written"
+
+# ------------------------------------------------------------- key material --
+umask 077
+KABS=$KEYS_DIR
+case $KABS in /*) ;; *) KABS=$ROOT/$KEYS_DIR ;; esac
+mkdir -p "$KABS"
+chmod 700 "$KABS"
+
+if command -v xray >/dev/null 2>&1; then
+  out=$(xray x25519)
+  REALITY_PRIV=$(printf '%s\n' "$out" | awk -F': *' 'tolower($1) ~ /private/ {print $2}')
+  REALITY_PUB=$(printf '%s\n' "$out" | awk -F': *' 'tolower($1) ~ /public/  {print $2}')
+else
+  # X25519 via openssl: PKCS#8 / SPKI DER ends with the raw 32-byte key.
+  tmp=$(mktemp)
+  openssl genpkey -algorithm X25519 -out "$tmp" 2>/dev/null
+  REALITY_PRIV=$(openssl pkey -in "$tmp" -outform DER 2>/dev/null | tail -c 32 | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+  REALITY_PUB=$(openssl pkey -in "$tmp" -pubout -outform DER 2>/dev/null | tail -c 32 | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+  rm -f "$tmp"
+  note "xray not found: keys generated with openssl (install xray and re-run to be safe)"
+fi
+[ -n "$REALITY_PRIV" ] && [ -n "$REALITY_PUB" ] || die "key generation failed"
+
+printf '%s\n' "$REALITY_PRIV" > "$KABS/reality_x25519.priv"
+printf '%s\n' "$REALITY_PUB"  > "$KABS/reality_x25519.pub"
+openssl rand -hex 8              > "$KABS/reality.shortid"
+openssl rand -base64 24 | tr -d '\n' > "$KABS/hysteria.pass"
+[ "$HYSTERIA_OBFS" = none ] || openssl rand -base64 24 | tr -d '\n' > "$KABS/hysteria.obfs"
+openssl rand -hex 8              > "$KABS/xhttp.path"
+# subscription endpoint guard; empty means "no auth" (not recommended).
+[ -n "$SUB_AUTH" ] && printf '%s\n' "$SUB_AUTH" > "$KABS/subscription.auth"
+chmod 600 "$KABS"/*
+
+REALITY_SHORTID=$(cat "$KABS/reality.shortid")
+if [ "$REALITY_DEST_MODE" = selfsteal ]; then
+  REALITY_DEST="127.0.0.1:$PORT_MASQ"
+else
+  REALITY_DEST="$DOMAIN_MASQ:443"
+fi
+XHTTP_PATH="/$(cat "$KABS/xhttp.path")"
+
+XRAY_UUID=$(cat /proc/sys/kernel/random/uuid)
+
+# ------------------------------------------------------------------ write ---
+umask 022
+[ -f "$CFG" ] && cp -p "$CFG" "$CFG.bak.$(date +%s)"
+tmpc=$(mktemp)
+cat > "$tmpc" <<EOF
+# proxyforge — generated $(date -u +%Y-%m-%dT%H:%M:%SZ) by scripts/bootstrap.sh
+# Contains environment-specific values. Keep out of git (mode 600).
+
+domain.main: $DOMAIN_MAIN
+domain.proxy: $DOMAIN_PROXY
+domain.cdn: $DOMAIN_CDN
+domain.masquerade: $DOMAIN_MASQ
+
+edge.listenPort: $EDGE_LISTEN_PORT
+edge.acmeEmail: $EDGE_ACME_EMAIL
+
+port.reality: $PORT_REALITY
+port.masq: $PORT_MASQ
+port.xhttp: $PORT_XHTTP
+
+reality.destMode: $REALITY_DEST_MODE
+reality.dest: $REALITY_DEST
+reality.shortId: $REALITY_SHORTID
+reality.clientFingerprint: $REALITY_FP
+reality.minClientVer: 26.3.27
+
+xhttp.path: $XHTTP_PATH
+xhttp.mode: packet-up
+
+hysteria.obfs: $HYSTERIA_OBFS
+hysteria.portHopping: $HYSTERIA_HOP
+hysteria.listenPort: $HYSTERIA_PORT
+hysteria.sniGuard: $HYSTERIA_SNIGUARD
+hysteria.masqueradeUrl: $HYSTERIA_MASQ
+hysteria.binPath: /usr/local/bin/hysteria
+hysteria.configPath: /etc/hysteria/proxyforge.yaml
+
+tls.minVersion: "1.3"
+tls.ocspStapling: true
+tls.drsEnable: true
+tls.certFile: /etc/letsencrypt/live/$DOMAIN_PROXY/fullchain.pem
+tls.keyFile: /etc/letsencrypt/live/$DOMAIN_PROXY/privkey.pem
+
+botguard.rate: $BOTGUARD_RATE
+botguard.burst: $BOTGUARD_BURST
+botguard.trustedCidrs: "$BOTGUARD_CIDRS"
+botguard.realIpHeader: x-forwarded-for
+
+xray.uuid: $XRAY_UUID
+xray.binPath: /usr/local/bin/xray
+xray.configPath: /usr/local/etc/xray/proxyforge.json
+
+subscription.title: $SUB_TITLE
+subscription.baseUrl: $SUB_BASEURL
+subscription.clients: $SUB_CLIENTS
+subscription.auth: $SUB_AUTH
+
+keys.dir: $KEYS_DIR
+
+verify.requireCleanIp: true
+verify.probePort: 443
+EOF
+chmod 600 "$tmpc"
+mv -f "$tmpc" "$CFG"
+chmod 600 "$CFG"
+
+# ----------------------------------------------------------------- report ---
+cat <<EOF
+
+config written : $CFG   (mode 600)
+keys written   : $KABS   (mode 700, files 600)
+public key     : $REALITY_PUB
+short id       : $REALITY_SHORTID
+
+Nothing was changed outside config/. Do these by hand:
+
+  1. DNS (each is an independent A/AAAA record — the apex @ is untouched):
+       $DOMAIN_PROXY        -> this server
+       $DOMAIN_CDN          -> this server, or your CDN origin
+     Keep any existing apex record exactly as it is.
+
+  2. Firewall: open ONLY what you need on THIS host:
+       tcp/$EDGE_LISTEN_PORT   (edge)
+       udp/$EDGE_LISTEN_PORT   (hysteria2)
+     Do not add NAT/PREROUTING rules here; port hopping is a role concern.
+
+  3. Next:
+       scripts/render.sh --check
+       scripts/render.sh --out build/$DOMAIN_PROXY
+
+EOF

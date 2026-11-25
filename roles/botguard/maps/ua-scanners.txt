@@ -1,0 +1,63 @@
+# proxyforge/botguard — scanner user agents
+# One PCRE fragment per line, matched case-insensitively against $http_user_agent.
+# Rules: no spaces, no '#', keep fragments specific enough not to hit browsers.
+# Anything here is answered with 444 (close, no response).
+# Extend, do not rewrite: this list is the project's shared reference.
+
+# --- internet-wide scanners -------------------------------------------------
+zgrab
+masscan
+CensysInspect
+l9scan
+l9explore
+l9tcpid
+LeakIX
+goscan-mini
+Cortex-Xpanse
+InternetMeasurement
+ICI-probe
+ADINT-Sensing-ActiveProbe
+researchscan
+h2-fingerprint
+stack-go-wappalyzer-api
+DomainScanner
+probe-image-size
+
+# --- vulnerability / exploit scanners ---------------------------------------
+nikto
+sqlmap
+nuclei
+Nessus
+OpenVAS
+ZAP
+acunetix
+Netsparker
+AppScan
+w3af
+x-sec-agent-pentest
+SecurityResearch
+ReconX-L2S
+gobuster
+feroxbuster
+pathscan
+dirbuster
+WPScan
+CT-WP-Scanner
+symfony-scanner
+EnvScanner
+php2shell-scan
+MIKASA-scan
+SQLSpider
+vcscan
+harvest
+TLM-Audit-Scanner
+MerchantSecurityScanner
+AuthorizedSiteAudit
+security-audit
+cve-.*-poc
+metabase-cve-
+
+# --- secret / repository leak scanners --------------------------------------
+GitLeakScan
+gitscan-go
+leakfinder-scanner

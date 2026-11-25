@@ -1,0 +1,46 @@
+# proxyforge/botguard — suspicious request paths
+# Prefixes of paths that only automation asks for on a small marketing site:
+# leaked secrets, default admin panels, exploit endpoints, backup dumps.
+# One prefix per line (leading '/'), matched against $request_uri, answered 444.
+#
+# Keep this list to things a real visitor would never type. Anything broader
+# belongs in the rate limiter, not here.
+
+/.env
+/.git
+/.aws
+/.ssh
+/.svn
+/.hg
+/.DS_Store
+/.vscode
+/id_rsa
+/credentials
+/config.json
+/docker-compose.yml
+/backup.zip
+/db.sql
+/wp-login.php
+/xmlrpc.php
+/wp-admin
+/wp-content/plugins
+/wp-json/wp/v2/users
+/admin.php
+/phpmyadmin
+/pma
+/cgi-bin
+/vendor/phpunit
+/actuator
+/server-status
+/server-info
+/jmx-console
+/solr
+/HNAP1
+/boaform
+/GponForm
+/setup.cgi
+/owa
+/autodiscover
+/ecp
+/remote/login
+/.well-known/pki-validation

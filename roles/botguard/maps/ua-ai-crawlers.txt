@@ -1,0 +1,26 @@
+# proxyforge/botguard — AI crawlers (2026)
+# One PCRE fragment per line. Answered with 444: the cover site has nothing to
+# train on, and these crawlers ignore robots.txt.
+# NOTE: Google-Extended and Applebot-Extended are robots.txt control tokens,
+# not user agents — they cannot be matched here. Handle them in robots.txt only.
+
+GPTBot
+ChatGPT-User
+OAI-SearchBot
+ClaudeBot
+Claude-Web
+anthropic-ai
+Bytespider
+PerplexityBot
+Amazonbot
+Applebot-Extended
+CCBot
+cohere-ai
+DeepseekBot
+xAI-Bot
+Ai2Bot
+Meta-ExternalAgent
+HuggingFace-Bot
+MistralAI-User
+omgili
+DiffBot

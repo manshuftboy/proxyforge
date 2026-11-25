@@ -1,0 +1,25 @@
+# proxyforge/botguard — generic HTTP clients
+# These are NOT blocked: monitoring, ACME probes and your own health checks use
+# them. They are pushed through a much slower rate-limit bucket instead, so a
+# burst of them still costs the sender while a single request succeeds.
+# One PCRE fragment per line.
+
+curl
+Wget
+python-requests
+python-urllib
+aiohttp
+httpx
+Go-http-client
+Java/
+libwww-perl
+Ruby
+PHP/
+okhttp
+axios
+node-fetch
+HTTPie
+PostmanRuntime
+Faraday
+Scrapy
+HeadlessChrome

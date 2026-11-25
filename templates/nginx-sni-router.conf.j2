@@ -1,0 +1,30 @@
+# proxyforge — edge SNI router (nginx *stream* context).
+# Rendered from config/config.yaml by scripts/render.sh. Do not edit by hand.
+#
+# This file is the ONLY owner of the public TCP port. There are exactly two
+# destinations and one decision input (the SNI from the ClientHello):
+#
+#   SNI == {{ domain.proxy }}  -> Xray REALITY on loopback
+#   anything else / no SNI     -> masquerade backend on loopback (fail-closed)
+#
+# Nothing here decrypts, terminates or inspects TLS: ssl_preread only reads the
+# server name. Xray still performs the REALITY handshake itself.
+
+map $ssl_preread_server_name $pf_edge_upstream {
+    hostnames;
+    default               127.0.0.1:{{ port.masq }};
+    {{ domain.proxy }}    127.0.0.1:{{ port.reality }};
+}
+
+server {
+    listen {{ edge.listenPort }};
+    ssl_preread on;
+    proxy_pass $pf_edge_upstream;
+
+    # REALITY tunnels are long-lived; do not cut idle sessions short.
+    proxy_connect_timeout 5s;
+    proxy_timeout 1h;
+    proxy_socket_keepalive on;
+
+    # No proxy_protocol: REALITY needs the original stream byte-for-byte.
+}

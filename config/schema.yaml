@@ -65,6 +65,26 @@ subscription.clients: string optional ^[A-Za-z0-9_,-]{1,120}$
 # Secret path segment guarding the subscription endpoint; bootstrap.sh generates it.
 subscription.auth: string optional ^[A-Za-z0-9._/=-]{4,64}$
 
+# --- panel (3x-ui, v2) ------------------------------------------------------
+# The panel and its subscription server are LOOPBACK ONLY: nginx edge remains
+# the sole owner of TCP/443 and proxies to panel.bind:panel.port behind
+# panel.webBasePath. The panel owns the REALITY inbound on port.reality.
+panel.enabled: bool required
+panel.bind: string required ^127\.0\.0\.1$
+panel.port: int required ^[0-9]{4,5}$
+panel.webBasePath: string required ^/[A-Za-z0-9._~/-]{4,64}$
+panel.username: string required ^[A-Za-z0-9._-]{3,32}$
+panel.password: string required ^[A-Za-z0-9._-]{12,64}$
+panel.dbPath: string required ^/[A-Za-z0-9._/-]+$
+panel.binPath: string required ^/[A-Za-z0-9._/-]+$
+panel.subBind: string required ^127\.0\.0\.1$
+panel.subPort: int required ^[0-9]{4,5}$
+panel.subPath: string required ^/[A-Za-z0-9._~/-]{4,64}$
+# Inbounds the panel is expected to own; loopback TCP for reality/xhttp, UDP for hysteria.
+panel.inboundReality: bool required
+panel.inboundXhttp: bool required
+panel.inboundHysteria: bool required
+
 # --- paths ------------------------------------------------------------------
 keys.dir: string required ^[A-Za-z0-9._/-]+$
 

@@ -9,6 +9,20 @@
 # loopback, via the edge router or via Xray REALITY's `dest`.
 
 # ---------------------------------------------------------------------------
+# 0) WebSocket upgrade map for the panel proxy (v2). http context only — this
+#    MUST stay outside every server{} block. The variable name is namespaced
+#    ($pf_conn_upgrade) so it never collides with $connection_upgrade that some
+#    distro nginx.conf files already define.
+#    Removed by scripts/render.sh when panel.enabled is not true.
+# ---------------------------------------------------------------------------
+#PF-PANEL-MAP-BEGIN
+map $http_upgrade $pf_conn_upgrade {
+    default upgrade;
+    ''      close;
+}
+#PF-PANEL-MAP-END
+
+# ---------------------------------------------------------------------------
 # 1) Port 80: ACME challenge + redirect.
 #    Deliberately NOT a default_server: pre-existing sites on this host and
 #    their :80 handling stay exactly as they are.
@@ -63,6 +77,55 @@ server {
 
     location = /404.html { internal; }
     location / { try_files $uri $uri/ =404; }
+
+    # -----------------------------------------------------------------------
+    # Panel proxy (v2). `^~` wins over the scanner regexes above, so panel
+    # assets and subscription clients (V2Box/v2rayNG/...) are not caught by the
+    # extension or path rules, while the site root keeps its botguard filters.
+    # Nothing here is public: both upstreams are loopback, and render.sh
+    # refuses any bind other than 127.0.0.1. Blocks are dropped when
+    # panel.enabled is not true.
+    # -----------------------------------------------------------------------
+    #PF-PANEL-BEGIN
+    # Slash contract: 3x-ui stores webBasePath/subPath WITHOUT a trailing slash
+    # and serves "<base>/". The bare path is redirected once (301) so it never
+    # falls through to the cover site (404) and never loops; the prefix
+    # location then proxies the full original URI unchanged (no URI part on
+    # proxy_pass), which is what the panel expects.
+    location = {{ panel.webBasePath }} {
+        return 301 {{ panel.webBasePath }}/;
+    }
+
+    location ^~ {{ panel.webBasePath }}/ {
+        proxy_pass http://{{ panel.bind }}:{{ panel.port }};
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Upgrade           $http_upgrade;
+        proxy_set_header Connection        $pf_conn_upgrade;
+        proxy_buffering off;
+        proxy_read_timeout 300s;
+    }
+
+    location = {{ panel.subPath }} {
+        return 301 {{ panel.subPath }}/;
+    }
+
+    location ^~ {{ panel.subPath }}/ {
+        proxy_pass http://{{ panel.subBind }}:{{ panel.subPort }};
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Upgrade           $http_upgrade;
+        proxy_set_header Connection        $pf_conn_upgrade;
+        proxy_buffering off;
+        proxy_read_timeout 300s;
+    }
+    #PF-PANEL-END
 
     # botguard rules live in a separate role. The glob tolerates the directory
     # being absent, so edge works with or without roles/botguard installed.

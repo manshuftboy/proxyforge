@@ -94,6 +94,12 @@ ask SUB_BASEURL       'subscription base URL'           "https://$DOMAIN_MAIN/su
 ask SUB_CLIENTS       'client names (comma separated)'  'alice,bob'
 ask SUB_AUTH          'subscription secret path segment' 'change-me-sub-9f4b2d'
 
+printf -- '\n-- panel (3x-ui, loopback only) --\n'
+ask_bool PANEL_ENABLED 'run 3x-ui behind edge (loopback only)' true
+ask PANEL_PORT         'loopback port for the panel web UI'  '2053'
+ask PANEL_SUBPORT      'loopback port for its subscription server' '2096'
+ask PANEL_USER         'panel admin username'               'admin'
+
 printf -- '\n-- keys --\n'
 ask KEYS_DIR          'key directory'                   "${KEYS_DIR_OVERRIDE:-config/keys}"
 
@@ -117,6 +123,18 @@ if [ "$PORT_XHTTP" = "$PORT_MASQ" ]; then bad "port.xhttp and port.masq collide"
 if [ "$EDGE_LISTEN_PORT" = "$PORT_REALITY" ] || [ "$EDGE_LISTEN_PORT" = "$PORT_MASQ" ]; then
   bad "edge port must not equal a loopback port"
 fi
+if [ "$PANEL_PORT" = "$PANEL_SUBPORT" ]; then
+  bad "panel.port and panel.subPort must differ"
+fi
+for p in "$PORT_REALITY" "$PORT_MASQ" "$PORT_XHTTP" "$EDGE_LISTEN_PORT"; do
+  if [ "$PANEL_PORT" = "$p" ]; then bad "panel.port collides with $p"; fi
+  if [ "$PANEL_SUBPORT" = "$p" ]; then bad "panel.subPort collides with $p"; fi
+done
+case $PANEL_USER in
+  [A-Za-z0-9._-]*) [ "${#PANEL_USER}" -ge 3 ] && [ "${#PANEL_USER}" -le 32 ] \
+      || bad "panel.username must be 3-32 chars" ;;
+  *) bad "panel.username may only use A-Za-z0-9._-" ;;
+esac
 [ "$REALITY_DEST_MODE" = selfsteal ] || [ "$REALITY_DEST_MODE" = remote ] || bad "reality.destMode must be selfsteal or remote"
 case $HYSTERIA_OBFS in none|salamander|gecko) ;; *) bad "hysteria.obfs must be none|salamander|gecko" ;; esac
 [ "$fail" = 0 ] || die "configuration rejected, nothing written"
@@ -151,6 +169,15 @@ openssl rand -base64 24 | tr -d '\n' > "$KABS/hysteria.pass"
 openssl rand -hex 8              > "$KABS/xhttp.path"
 # subscription endpoint guard; empty means "no auth" (not recommended).
 [ -n "$SUB_AUTH" ] && printf '%s\n' "$SUB_AUTH" > "$KABS/subscription.auth"
+
+# panel (v2): random secret web base path + sub path + admin password.
+PANEL_WEBPATH="/$(openssl rand -hex 6)"
+PANEL_SUBPATH="/$(openssl rand -hex 6)"
+PANEL_PASS=$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | cut -c1-24)
+[ "${#PANEL_PASS}" -ge 12 ] || die "panel password generation failed"
+printf '%s\n' "${PANEL_WEBPATH#/}" > "$KABS/panel.webpath"
+printf '%s\n' "${PANEL_SUBPATH#/}" > "$KABS/panel.subpath"
+printf '%s\n' "$PANEL_PASS"             > "$KABS/panel.password"
 chmod 600 "$KABS"/*
 
 REALITY_SHORTID=$(cat "$KABS/reality.shortid")
@@ -220,6 +247,21 @@ subscription.baseUrl: $SUB_BASEURL
 subscription.clients: $SUB_CLIENTS
 subscription.auth: $SUB_AUTH
 
+panel.enabled: $PANEL_ENABLED
+panel.bind: 127.0.0.1
+panel.port: $PANEL_PORT
+panel.webBasePath: $PANEL_WEBPATH
+panel.username: $PANEL_USER
+panel.password: $PANEL_PASS
+panel.dbPath: /etc/x-ui/x-ui.db
+panel.binPath: /usr/local/x-ui/x-ui
+panel.subBind: 127.0.0.1
+panel.subPort: $PANEL_SUBPORT
+panel.subPath: $PANEL_SUBPATH
+panel.inboundReality: true
+panel.inboundXhttp: true
+panel.inboundHysteria: false
+
 keys.dir: $KEYS_DIR
 
 verify.requireCleanIp: true
@@ -236,6 +278,7 @@ config written : $CFG   (mode 600)
 keys written   : $KABS   (mode 700, files 600)
 public key     : $REALITY_PUB
 short id       : $REALITY_SHORTID
+panel web path : $PANEL_WEBPATH   (password: $KABS/panel.password)
 
 Nothing was changed outside config/. Do these by hand:
 

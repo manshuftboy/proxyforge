@@ -6,8 +6,30 @@ A small, auditable toolchain that turns one Linux VPS into a hardened proxy stac
 layer, and read-only verification instead of promises.
 
 Everything is plain bash plus `.j2` templates. No daemon, no database, no control
-panel, no hidden state: every action is either `--check` (renders and asserts,
-writes nothing) or `--apply` (writes files, validates, reloads).
+panel of its own, no hidden state: every action is either `--check` (renders and
+asserts, writes nothing) or `--apply` (writes files, validates, reloads).
+
+## One-line install (v2, panel edition)
+
+On a fresh Ubuntu 22.04/24.04 VPS, as root:
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/manshuftboy/proxyforge/main/install.sh)
+```
+
+The installer preflights the host (Ubuntu version, free TCP/443, DNS), runs a
+short wizard, installs packages, enables BBR, sets up UFW, issues the certificate,
+generates the config, then applies the roles and prints the panel credentials
+(also saved to `/root/proxyforge-credentials.txt`, mode 600).
+
+```bash
+./install.sh --dry-run     # print the plan + read-only checks, change nothing
+./install.sh --help
+PANEL_ENABLED=false ./install.sh    # v1 mode: plain Xray, no 3x-ui panel
+```
+
+Manual, step-by-step installation is described below — the installer is only a
+thin wrapper around the same scripts.
 
 ---
 
@@ -16,11 +38,23 @@ writes nothing) or `--apply` (writes files, validates, reloads).
 | Layer | Role | Owns |
 |---|---|---|
 | `edge` | SNI router + masquerade site + fail-closed default server | TCP/443 (the only owner) |
+| `panel` | 3x-ui behind nginx: web UI + subscription server, `externalProxy` on 443 | 127.0.0.1:2053 / 2096 |
 | `botguard` | UA/path/rate filtering, `real_ip` trust | nginx snippets only |
-| `xray` | VLESS+REALITY+Vision, VLESS+XHTTP (loopback) | 127.0.0.1:9443 / 9444 |
+| `xray` | VLESS+REALITY+Vision, VLESS+XHTTP (loopback) — **v1 mode only** | 127.0.0.1:9443 / 9444 |
 | `hysteria` | Hysteria 2 (QUIC), optional salamander/gecko obfs | UDP/443 |
-| `subscription` | Client links & bundles from config + keys | `build/` only |
+| `subscription` | Client links & bundles from config + keys — **v1 mode only** | `build/` only |
 | `verify` | Anti-disclosure probes, MTU, OCSP, clean-IP | nothing (read-only) |
+
+Two modes, one edge:
+
+- **v2 (default, `panel.enabled: true`)** — 3x-ui owns the REALITY (`:9443`) and
+  XHTTP (`:9444`) inbounds on loopback and serves its UI on `:2053` and its
+  subscription endpoint on `:2096`, both behind nginx at secret paths. The panel
+  and its subscription server never listen off `127.0.0.1`, and the panel's own
+  TLS is left empty because edge terminates TLS on 443.
+- **v1 (`panel.enabled: false`)** — `roles/xray` writes the Xray config directly
+  and `roles/subscription` builds the client links; no panel, no database.
+
 
 **Design invariant:** exactly one process listens on `:443`. Nginx terminates
 unknown SNI and answers `444`; the REALITY domain is routed by SNI to a loopback
@@ -92,6 +126,7 @@ roles/<role>/install.sh [--check|--apply|--remove] [options]
 | `roles/edge/install.sh` | `--config`, `--build`, `--force`, `--allow-missing-cert` | 0 ok · 2 config · 3 nginx rejected · 4 precondition |
 | `roles/botguard/install.sh` | `--config`, `--build` | 0 ok · 2 config · 3 nginx rejected · 4 precondition |
 | `roles/xray/install.sh` | `--config`, `--build`, `--xray-bin PATH` | 0 ok · 2 config · 3 service/config rejected · 4 precondition |
+| `roles/panel/install.sh` | `--config`, `--db PATH`, `--skip-install`, `--force` | 0 ok · 2 config · 3 install/db failed · 4 precondition |
 | `roles/hysteria/install.sh` | `--config`, `--build`, `--hysteria-bin PATH` | 0 ok · 2 config · 3 service rejected · 4 precondition |
 | `roles/subscription/install.sh` | `--config`, `--build` | 0 ok · 2 config · 3 secret missing · 4 precondition |
 | `roles/verify/check.sh` | `--probe-host`, `--host`, `--probe-port`, `--scan-ports`, `--config` | 0 all PASS · 1 any FAIL |
@@ -131,6 +166,7 @@ Day-2 operations (logs, updates, key rotation, troubleshooting):
 
 ```
 proxyforge/
+├── install.sh                   # one-line installer (v2): preflight -> wizard -> roles
 ├── README.md  LICENSE  .gitignore
 ├── docs/
 │   ├── ARCHITECTURE.md          # design + the :443 traffic contract
@@ -149,6 +185,7 @@ proxyforge/
 │   ├── edge/install.sh  edge/site-masquerade/
 │   ├── botguard/install.sh  botguard/maps/
 │   ├── xray/install.sh
+│   ├── panel/install.sh         # 3x-ui behind edge (v2)
 │   ├── hysteria/install.sh
 │   ├── subscription/install.sh
 │   └── verify/check.sh

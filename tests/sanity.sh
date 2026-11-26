@@ -35,7 +35,7 @@ for f in .gitignore docs/ARCHITECTURE.md docs/RESEARCH.md config/schema.yaml \
          config/config.example.yaml scripts/bootstrap.sh scripts/render.sh \
          scripts/status.sh roles/verify/check.sh roles/edge/install.sh \
          roles/botguard/install.sh roles/xray/install.sh roles/hysteria/install.sh \
-         roles/subscription/install.sh; do
+         roles/subscription/install.sh roles/panel/install.sh install.sh; do
   [ -f "$ROOT/$f" ] && ok "present $f" || bad "missing $f"
 done
 # Publish blockers: needed on GitHub, not needed to run the stack.
@@ -44,6 +44,15 @@ for f in README.md LICENSE; do
 done
 
 # ------------------------------------------------------------------ 3. templates
+printf '\n-- executables --\n'
+nsh=0; nonexec=""
+for f in $shs; do
+  nsh=$((nsh+1))
+  [ -x "$ROOT/$f" ] || nonexec="$nonexec $f"
+done
+[ -z "$nonexec" ] && ok "$nsh .sh files are executable" || bad "not executable:$nonexec"
+[ "$nsh" -eq 12 ] && ok "expected 12 .sh files" || warn "found $nsh .sh files (expected 12)"
+
 printf '\n-- templates --\n'
 for t in nginx-sni-router.conf.j2 nginx-botguard.conf.j2 nginx-botguard-server.conf.j2 \
          nginx-site-masquerade.conf.j2 xray-config.json.j2 xray-inbound-reality.json.j2 \
@@ -71,6 +80,25 @@ else
   empty=$(grep -cE '^[a-z]+\.[A-Za-z.]+:[[:space:]]*$' "$ROOT/config/config.example.yaml" || true)
   [ "${empty:-0}" -eq 0 ] && ok "no empty values in config.example.yaml" \
     || warn "$empty key(s) with empty value in config.example.yaml"
+fi
+
+# ------------------------------------------------------------------ 4b. panel binding
+printf '\n-- panel binding --\n'
+EXCFG=$ROOT/config/config.example.yaml
+if [ -f "$EXCFG" ]; then
+  pb=$(awk -F': *' '$1=="panel.bind"{print $2; exit}' "$EXCFG")
+  sb=$(awk -F': *' '$1=="panel.subBind"{print $2; exit}' "$EXCFG")
+  wb=$(awk -F': *' '$1=="panel.webBasePath"{print $2; exit}' "$EXCFG")
+  sp=$(awk -F': *' '$1=="panel.subPath"{print $2; exit}' "$EXCFG")
+  if [ "$pb" = "127.0.0.1" ] && [ "$sb" = "127.0.0.1" ]; then
+    ok "panel.bind and panel.subBind are loopback only"
+  else
+    bad "panel.bind='$pb' panel.subBind='$sb' — both must be 127.0.0.1"
+  fi
+  case "$wb$sp" in
+    */) bad "panel paths must not end with '/' (3x-ui stores them bare)" ;;
+    *)  ok "panel paths carry no trailing slash" ;;
+  esac
 fi
 
 # ------------------------------------------------------------------ 5. no secrets / real identifiers
@@ -113,7 +141,7 @@ done <<< "$uuids"
 # 5d. domains: only example.*, *.invalid/.test/.local and public project/doc hosts are allowed.
 # No private identifier is ever hardcoded in this file. To block an operator-specific
 # pattern in CI, pass it at runtime: PF_SANITY_FORBIDDEN='my-host\.tld' tests/sanity.sh
-ALLOWED_SUFFIXES='example.com example.net example.org github.com hysteria.network spamhaus.org spamcop.net barracudacentral.org ifconfig.me dev.to censys.io'
+ALLOWED_SUFFIXES='example.com example.net example.org github.com githubusercontent.com hysteria.network spamhaus.org spamcop.net barracudacentral.org ifconfig.me ipify.org dev.to censys.io'
 domains=$(grep -rhoE --exclude-dir=.git '\b[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.(com|net|org|io|dev|ir|xyz|info|me|co|uk|de|ru|cn|cloud|app|site|online|tech|network|link|pro|tv|cc|gg|to|invalid|test|local)\b' "$ROOT" 2>/dev/null | sort -u || true)
 unexpected=""
 while IFS= read -r d; do

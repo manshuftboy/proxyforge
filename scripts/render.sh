@@ -116,6 +116,34 @@ if len(loop) != 3:
 if int(cfg["edge.listenPort"]) in {int(x) for x in loop}:
     print("invalid: edge port must not be a loopback port", file=sys.stderr); sys.exit(2)
 
+# --- panel guards: loopback only, no port/path collisions -------------------
+if cfg.get("panel.enabled") == "true":
+    for k in ("panel.bind", "panel.subBind"):
+        if cfg[k] != "127.0.0.1":
+            print(f"invalid: {k} must be 127.0.0.1 — the panel is loopback-only "
+                  f"(edge is the sole public owner)", file=sys.stderr)
+            sys.exit(2)
+    reserved = {int(cfg["edge.listenPort"]), int(cfg["port.reality"]),
+                int(cfg["port.masq"]), int(cfg["port.xhttp"])}
+    if int(cfg["panel.port"]) in reserved:
+        print(f"invalid: panel.port {cfg['panel.port']} collides with an edge/loopback port",
+              file=sys.stderr); sys.exit(2)
+    if int(cfg["panel.subPort"]) in reserved:
+        print(f"invalid: panel.subPort {cfg['panel.subPort']} collides with an edge/loopback port",
+              file=sys.stderr); sys.exit(2)
+    if cfg["panel.port"] == cfg["panel.subPort"]:
+        print("invalid: panel.port and panel.subPort must differ", file=sys.stderr); sys.exit(2)
+    wb, sp = cfg["panel.webBasePath"].rstrip("/"), cfg["panel.subPath"].rstrip("/")
+    if cfg["panel.webBasePath"] != wb or cfg["panel.subPath"] != sp:
+        print("invalid: panel.webBasePath and panel.subPath must not end with '/' "
+              "(3x-ui stores them bare; the template adds the slash)", file=sys.stderr)
+        sys.exit(2)
+    if wb == sp:
+        print("invalid: panel.webBasePath and panel.subPath must differ", file=sys.stderr); sys.exit(2)
+    if sp.startswith(wb + "/") or wb.startswith(sp + "/"):
+        print("invalid: panel.webBasePath and panel.subPath must not nest",
+              file=sys.stderr); sys.exit(2)
+
 print(f"config ok: {len(cfg)} keys, dest={cfg['reality.dest']}, edge=:{cfg['edge.listenPort']}")
 
 placeholders = [k for k, v in cfg.items()
@@ -136,6 +164,22 @@ if not files:
 
 pat = re.compile(r"{{\s*([A-Za-z0-9_.]+)\s*}}")
 unresolved = set()
+
+def strip_block(text, begin, end):
+    """Drop every line between the two marker comments (markers included)."""
+    out, skip = [], False
+    for line in text.splitlines(True):
+        if begin in line:
+            skip = True
+            continue
+        if end in line:
+            skip = False
+            continue
+        if not skip:
+            out.append(line)
+    return "".join(out)
+
+panel_on = cfg.get("panel.enabled") == "true"
 written = 0
 for src in files:
     text = src.read_text(encoding="utf-8")
@@ -149,6 +193,9 @@ for src in files:
     if unresolved:
         print("unresolved placeholders: " + ", ".join(sorted(unresolved)), file=sys.stderr)
         sys.exit(3)
+    if not panel_on:
+        body = strip_block(body, "#PF-PANEL-BEGIN", "#PF-PANEL-END")
+        body = strip_block(body, "#PF-PANEL-MAP-BEGIN", "#PF-PANEL-MAP-END")
     dst = pathlib.Path(out_p) / src.relative_to(tpl_p).with_suffix("")
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_text(body, encoding="utf-8")

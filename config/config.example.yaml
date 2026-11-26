@@ -81,6 +81,26 @@ subscription.clients: alice,bob
 # never commit a real value here.
 subscription.auth: change-me-sub-9f4b2d
 
+# --- panel (3x-ui, v2) ------------------------------------------------------
+# Loopback only. nginx edge keeps TCP/443 and proxies here behind webBasePath,
+# so the panel never binds a public port and never competes with edge.
+panel.enabled: true
+panel.bind: 127.0.0.1
+panel.port: 2053
+panel.webBasePath: /change-me-panel-7c1d
+panel.username: admin
+panel.password: change-me-panel-pass-1
+panel.dbPath: /etc/x-ui/x-ui.db
+panel.binPath: /usr/local/x-ui/x-ui
+panel.subBind: 127.0.0.1
+panel.subPort: 2096
+panel.subPath: /change-me-sub-4a9e
+# Panel-owned inbounds: REALITY on port.reality, optional XHTTP on port.xhttp,
+# optional Hysteria2 on hysteria.listenPort (UDP).
+panel.inboundReality: true
+panel.inboundXhttp: true
+panel.inboundHysteria: false
+
 # --- paths -----------------------------------------------------------------
 keys.dir: config/keys
 

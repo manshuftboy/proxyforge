@@ -114,6 +114,18 @@ proxyforge/
 
 ---
 
+### ۳.۷ `panel` — 3x-ui پشت edge (v2)
+
+- تنها رابط مدیریت: **MHSanaei/3x-ui**، با وب‌UI روی `127.0.0.1:<panel.port>` (نمونه ۲۰۵۳) و سرور اشتراک روی `127.0.0.1:<panel.subPort>` (نمونه ۲۰۹۶).
+- هر دو مسیر مخفی‌اند (`panel.webBasePath`، `panel.subPath`) و فقط از طریق `edge` با `location ^~` پروکسی می‌شوند؛ مسیر خالی (`/`) دست‌نخورده و مال سایت پوششی + botguard است.
+- TLS پنل **خالی** می‌ماند (`webCertFile`/`webKeyFile`/`subCertFile`/`subKeyFile` = "") چون nginx روی ۴۴۳ خاتمه می‌دهد؛ پنل روی loopback فقط HTTP ساده دارد.
+- اینباندهای REALITY (`:9443`) و XHTTP (`:9444`) داخل پنل ساخته می‌شوند، هر دو روی loopback، با `streamSettings.externalProxy` روی دامنه و پورت ۴۴۳ (`forceTls: same` برای REALITY، `tls` برای XHTTP) تا کلاینت‌ها آدرس عمومی ۴۴۳ را ببینند.
+- ساخت اینباند idempotent است: اگر روی همان پورت اینباندی وجود داشت، دوباره ساخته نمی‌شود و کاربران قبلی دست نمی‌خورند.
+- `panel.bind` و `panel.subBind` تنها `127.0.0.1` پذیرفته می‌شوند؛ `render.sh` و `status.sh` هر بایند دیگر را رد/گزارش می‌کنند.
+- **حالت بدون پنل (v1):** با `panel.enabled: false` نقش `xray` مستقیم کانفیگ می‌نویسد و `subscription` لینک‌ها را می‌سازد؛ `edge`، `botguard` و `verify` بدون تغییر کار می‌کنند.
+
+---
+
 ## ۴. مسیر ترافیک روی ۴۴۳ — قرارداد صریح (بدون تداخل)
 
 اصل: **یک مالک پورت، دو مقصد، تصمیم فقط بر اساس SNI.** هیچ‌گاه Nginx و Xray هم‌زمان روی `0.0.0.0:443` گوش نمی‌دهند.
@@ -151,6 +163,8 @@ client ──TCP:443──► [edge: SNI-router / stream]
 - **۸۰/TCP**: فقطredirect یا `444`؛ بدون سایت واقعی (کاهش سطح).
 - **۴۴۳/UDP**: فقط Hysteria2؛ جداست از TCP، هیچ اشتراک منبعی با edge ندارد.
 - **CDN-bridge**: inbound روی loopback، دامنه `domain.cdn` جدا، مسیر مخفی `path.secret`. صرفاً ۸۰/۴۴۳ عمومی ندارد.
+- **۲۰۵۳/۲۰۹۶ TCP (پنل v2)**: وب‌UI و سرور اشتراک 3x-ui، فقط روی `127.0.0.1`؛ از edge با `location ^~` روی مسیرهای مخفی پروکسی می‌شوند. اگر روی `0.0.0.0` باز شوند، `status.sh` آن‌ها را `EXPOSED` علامت می‌زند.
+- **۹۴۴۳/۹۴۴۴ TCP**: اینباندهای REALITY و XHTTP، فقط loopback؛ در v2 مالکشان پنل است، در v1 خود `roles/xray`.
 
 ---
 
@@ -175,5 +189,9 @@ client ──TCP:443──► [edge: SNI-router / stream]
 | `tls.ocspStapling` | `on` | |
 | `botguard.rate` | `10r/s` | burst=`20` |
 | `botguard.trustedCidrs` | `<CDN_CIDRS>` | فقط این‌ها `real_ip` |
+| `panel.enabled` | `true` | حالت v2 (پنل) یا v1 (بدون پنل) |
+| `panel.port` / `panel.subPort` | `2053` / `2096` | وب‌UI و اشتراک 3x-ui، فقط loopback |
+| `panel.webBasePath` | `/change-me-...` | مسیر مخفی پنل (بدون اسلش انتهایی) |
+| `panel.subPath` | `/change-me-...` | مسیر مخفی ساب (بدون اسلش انتهایی) |
 
 `config/keys/` در `.gitignore`. `bootstrap.sh` همه را تعاملی می‌پرسد و مقدار پیش‌فرض واقعی ندارد.

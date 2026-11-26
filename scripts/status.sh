@@ -25,8 +25,11 @@ P_REALITY=$(val_or port.reality 9443)
 P_MASQ=$(val_or port.masq 8443)
 P_XHTTP=$(val_or port.xhttp 9444)
 P_HY=$(val_or hysteria.listenPort 443)
+PANEL_ON=$(val_or panel.enabled false)
+P_PANEL=$(val_or panel.port 2053)
+P_SUBPORT=$(val_or panel.subPort 2096)
 
-UP=0; DOWN=0; OWNER_BAD=0
+UP=0; DOWN=0; OWNER_BAD=0; BIND_BAD=0
 
 printf 'proxyforge status — %s\n' "$ROOT"
 printf 'config: %s\n' "$([ -f "$CFG" ] && echo "$CFG" || echo "<missing>")"
@@ -36,7 +39,12 @@ printf '\n-- services --\n'
 if ! command -v systemctl >/dev/null 2>&1; then
   printf '  n/a    systemctl unavailable (container?) — service state unknown\n'
 else
-  for pair in proxyforge-xray:xray proxyforge-hysteria:hysteria nginx:edge; do
+  if [ "$PANEL_ON" = "true" ]; then
+    UNITS="x-ui:panel-3xui proxyforge-hysteria:hysteria nginx:edge"
+  else
+    UNITS="proxyforge-xray:xray proxyforge-hysteria:hysteria nginx:edge"
+  fi
+  for pair in $UNITS; do
     u=${pair%%:*}; label=${pair##*:}
     if ! systemctl cat "$u" >/dev/null 2>&1; then
       printf '  absent %-20s %s role not installed\n' "$u" "$label"
@@ -69,13 +77,43 @@ port_row() { # proto port label
   fi
 }
 
+bind_guard() { # port label — the panel must never listen off loopback
+  local p=$1 label=$2 addrs a bad=""
+  addrs=$(ss -Hltn "sport = :$p" 2>/dev/null | awk '{print $4}' || true)
+  if [ -z "$addrs" ]; then
+    printf '  n/a    %-5s %s not listening\n' "$p" "$label"
+    return 0
+  fi
+  for a in $addrs; do
+    case $a in
+      127.0.0.1:$p|"[::1]:$p"|"[::ffff:127.0.0.1]:$p") ;;
+      *) bad="$bad $a" ;;
+    esac
+  done
+  if [ -n "$bad" ]; then
+    printf '  EXPOSED %-5s %-28s bound to%s (must be 127.0.0.1 only)\n' "$p" "$label" "$bad"
+    BIND_BAD=1
+  else
+    printf '  ok     %-5s %-28s loopback only\n' "$p" "$label"
+  fi
+}
+
 printf '\n-- listeners --\n'
 if command -v ss >/dev/null 2>&1; then
   port_row tcp "$EDGE_PORT" "edge (only :443 owner)"
-  port_row tcp "$P_REALITY" "xray REALITY (loopback)"
   port_row tcp "$P_MASQ" "nginx masquerade (loopback)"
-  port_row tcp "$P_XHTTP" "xray XHTTP (loopback)"
+  if [ "$PANEL_ON" = "true" ]; then
+    port_row tcp "$P_PANEL" "panel web (loopback only)"
+    port_row tcp "$P_SUBPORT" "panel sub (loopback only)"
+  else
+    port_row tcp "$P_REALITY" "xray REALITY (loopback)"
+    port_row tcp "$P_XHTTP" "xray XHTTP (loopback)"
+  fi
   port_row udp "$P_HY" "hysteria2 (QUIC)"
+  if [ "$PANEL_ON" = "true" ]; then
+    bind_guard "$P_PANEL" "panel.port"
+    bind_guard "$P_SUBPORT" "panel.subPort"
+  fi
 else
   printf '  n/a    ss unavailable — listener check skipped\n'
 fi
@@ -114,6 +152,10 @@ if [ "$OWNER_BAD" -eq 1 ]; then
   printf '  DEGRADED: more than one process owns :443 — violates edge ownership (§4)\n'
   exit 1
 fi
+if [ "$BIND_BAD" -eq 1 ]; then
+  printf '  DEGRADED: a panel port is listening off loopback — it must be 127.0.0.1 only\n'
+  exit 1
+fi
 if [ "$UP" -eq 0 ]; then
   printf '  NOT INSTALLED: no proxyforge service is running (%d absent/down)\n' "$DOWN"
   exit 0
@@ -122,5 +164,6 @@ if [ "$DOWN" -gt 0 ]; then
   printf '  DEGRADED: %d service(s) up, %d down\n' "$UP" "$DOWN"
   exit 1
 fi
-printf '  OK: %d service(s) up\n' "$UP"
+printf '  OK: %d service(s) up (%s mode)\n' "$UP" \
+  "$([ "$PANEL_ON" = "true" ] && echo panel || echo no-panel)"
 exit 0

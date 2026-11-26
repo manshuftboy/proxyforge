@@ -1,0 +1,416 @@
+#!/usr/bin/env bash
+# proxyforge — roles/panel/install.sh  (v2)
+# Installs MHSanaei/3x-ui BEHIND edge: the panel and its subscription server
+# bind to 127.0.0.1 only; nginx edge stays the sole owner of TCP/443.
+# Touches: /usr/local/x-ui, /etc/x-ui (db), one systemd unit.
+# It never edits nginx, DNS, ufw, iptables, nft or NAT.
+#
+#   roles/panel/install.sh --check    # default: read-only assertions, no writes
+#   roles/panel/install.sh --apply    # install + seed settings/inbounds
+#   roles/panel/install.sh --remove   # stop/disable service, keep the database
+#
+#   options: --config FILE  --db PATH  --skip-install  --force
+#            --db and --skip-install exist so the seeding step can be tested
+#            against a throwaway SQLite file without touching /etc/x-ui.
+#
+# exit: 0 ok · 2 config invalid · 3 install/db failed · 4 precondition unmet
+set -euo pipefail
+
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+CFG=$ROOT/config/config.yaml
+ACTION=check
+DB=""
+SKIP_INSTALL=0
+FORCE=0
+
+UNIT=/etc/systemd/system/x-ui.service
+PREFIX=/usr/local/x-ui
+
+while [ $# -gt 0 ]; do
+  case $1 in
+    --check) ACTION=check; shift ;;
+    --apply) ACTION=apply; shift ;;
+    --remove) ACTION=remove; shift ;;
+    --config) CFG=$2; shift 2 ;;
+    --db) DB=$2; shift 2 ;;
+    --skip-install) SKIP_INSTALL=1; shift ;;
+    --force) FORCE=1; shift ;;
+    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+    *) printf 'unknown argument: %s\n' "$1" >&2; exit 2 ;;
+  esac
+done
+
+say() { printf '%s\n' "$*"; }
+err() { printf 'error: %s\n' "$*" >&2; }
+die() { local rc=$1; shift; err "$*"; exit "$rc"; }
+
+[ -f "$CFG" ] || die 4 "missing $CFG (run scripts/bootstrap.sh first)"
+cfg_get() { awk -v k="$1" -F': *' '$1==k{sub(/^[^:]*:[ ]*/,""); sub(/[ ]+#.*$/,""); gsub(/^"|"$/,""); print; exit}' "$CFG"; }
+
+ENABLED=$(cfg_get panel.enabled)
+if [ "$ENABLED" != "true" ]; then
+  say "panel.enabled=$ENABLED — panel role does nothing. Nothing was changed."
+  exit 0
+fi
+
+BIND=$(cfg_get panel.bind)
+SUBBIND=$(cfg_get panel.subBind)
+PPORT=$(cfg_get panel.port)
+SUBPORT=$(cfg_get panel.subPort)
+BASEPATH=$(cfg_get panel.webBasePath)
+SUBPATH=$(cfg_get panel.subPath)
+PUSER=$(cfg_get panel.username)
+PPASS=$(cfg_get panel.password)
+PDB=$(cfg_get panel.dbPath)
+PBIN=$(cfg_get panel.binPath)
+IN_REALITY=$(cfg_get panel.inboundReality)
+IN_XHTTP=$(cfg_get panel.inboundXhttp)
+DOMAIN=$(cfg_get domain.proxy)
+P_REALITY=$(cfg_get port.reality)
+P_XHTTP=$(cfg_get port.xhttp)
+KEYS=$(cfg_get keys.dir)
+case $KEYS in /*) ;; *) KEYS=$ROOT/$KEYS ;; esac
+[ -n "$DB" ] || DB=$PDB
+
+# ------------------------------------------------------------------ preconditions
+fail=0
+bad() { err "$*"; fail=1; }
+
+[ -n "$BIND" ] && [ -n "$SUBBIND" ] && [ -n "$PPORT" ] && [ -n "$SUBPORT" ] || bad "panel bind/port values missing"
+[ "$BIND" = "127.0.0.1" ]    || bad "panel.bind must be 127.0.0.1 (got '${BIND:-<empty>}')"
+[ "$SUBBIND" = "127.0.0.1" ] || bad "panel.subBind must be 127.0.0.1 (got '${SUBBIND:-<empty>}')"
+[ -n "$DOMAIN" ]             || bad "domain.proxy is empty"
+
+for pair in "panel.port:$PPORT" "panel.subPort:$SUBPORT" "port.reality:$P_REALITY" "port.xhttp:$P_XHTTP"; do
+  v=${pair#*:}; n=${pair%%:*}
+  printf '%s' "$v" | grep -qE '^[0-9]{2,5}$' || bad "$n is not a valid port ('$v')"
+done
+[ "$PPORT" != "$SUBPORT" ] || bad "panel.port and panel.subPort must differ"
+[ "$PPORT" != "$P_REALITY" ] && [ "$PPORT" != "$P_XHTTP" ] || bad "panel.port collides with a loopback proxy port"
+[ "$SUBPORT" != "$P_REALITY" ] && [ "$SUBPORT" != "$P_XHTTP" ] || bad "panel.subPort collides with a loopback proxy port"
+
+case $BASEPATH in /*) ;; *) bad "panel.webBasePath must start with /" ;; esac
+case $SUBPATH  in /*) ;; *) bad "panel.subPath must start with /" ;; esac
+case $BASEPATH in */) bad "panel.webBasePath must not end with / (3x-ui stores it bare)" ;; esac
+case $SUBPATH  in */) bad "panel.subPath must not end with / (3x-ui stores it bare)" ;; esac
+[ "$BASEPATH" != "$SUBPATH" ] || bad "panel.webBasePath and panel.subPath must differ"
+
+for v in "$BASEPATH" "$SUBPATH" "$PUSER" "$PPASS" "$PDB" "$PBIN"; do
+  case $v in *change-me*|*example.com*|*example.net*|*example.org*|"")
+    bad "placeholder or empty value still in config: '${v:-<empty>}'" ;;
+  esac
+done
+[ "${#PPASS}" -ge 12 ] || bad "panel.password must be at least 12 characters"
+
+if [ "$IN_REALITY" = "true" ]; then
+  for f in reality_x25519.priv reality_x25519.pub reality.shortid; do
+    [ -r "$KEYS/$f" ] || bad "missing $KEYS/$f (needed for the REALITY inbound)"
+  done
+fi
+
+command -v python3 >/dev/null 2>&1 || bad "python3 is required (sqlite3 module)"
+command -v curl >/dev/null 2>&1    || bad "curl is required"
+command -v tar >/dev/null 2>&1     || bad "tar is required"
+
+# db parent must be creatable/writable
+DBDIR=$(dirname -- "$DB")
+[ -d "$DBDIR" ] || [ "$ACTION" = "apply" ] || say "note: $DBDIR does not exist yet (created on --apply)"
+if [ -d "$DBDIR" ] && [ ! -w "$DBDIR" ] && [ "$ACTION" = "apply" ]; then
+  bad "$DBDIR is not writable"
+fi
+
+# loopback ports must be free (or already ours)
+if command -v ss >/dev/null 2>&1 && [ "$ACTION" = "apply" ]; then
+  for p in "$PPORT" "$SUBPORT"; do
+    if ss -Hltn "sport = :$p" 2>/dev/null | grep -q .; then
+      bad "127.0.0.1:$p is already in use — stop the owner or change the port"
+    fi
+  done
+fi
+
+say "panel role: bind=$BIND:$PPORT sub=$SUBBIND:$SUBPORT base=$BASEPATH sub=$SUBPATH db=$DB"
+say "inbounds  : reality=$IN_REALITY xhttp=$IN_XHTTP (loopback $P_REALITY/$P_XHTTP) domain=$DOMAIN"
+
+if [ "$fail" != 0 ]; then
+  die 2 "panel preconditions failed"
+fi
+
+# ------------------------------------------------------------------------ check
+if [ "$ACTION" = "check" ]; then
+  say ""
+  say "checks passed. Nothing was written."
+  say "  binary : $([ -x "$PBIN" ] && "$PBIN" -v 2>/dev/null || echo 'not installed (will be downloaded on --apply)')"
+  say "  unit   : $([ -f "$UNIT" ] && echo present || echo 'not installed')"
+  say "  db     : $([ -f "$DB" ] && echo present || echo 'will be created')"
+  say "Re-run with --apply to install."
+  exit 0
+fi
+
+# ----------------------------------------------------------------------- remove
+if [ "$ACTION" = "remove" ]; then
+  [ "$(id -u)" = 0 ] || die 4 "--remove needs root"
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl disable --now x-ui 2>/dev/null || true
+  fi
+  if [ -f "$UNIT" ]; then rm -f "$UNIT"; say "removed $UNIT"; fi
+  command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload 2>/dev/null || true
+  say "database kept: $DB (delete it yourself if unwanted)"
+  say "nginx edge config was not touched"
+  exit 0
+fi
+
+# ------------------------------------------------------------------------ apply
+[ "$(id -u)" = 0 ] || die 4 "--apply needs root"
+
+if [ "$SKIP_INSTALL" = 0 ]; then
+  say "installing 3x-ui into $PREFIX"
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  case $(uname -m) in
+    x86_64|amd64) ARCH=amd64 ;;
+    aarch64|arm64) ARCH=arm64 ;;
+    *) die 4 "unsupported architecture: $(uname -m)" ;;
+  esac
+  tag=$(curl -fsSL https://api.github.com/repos/MHSanaei/3x-ui/releases/latest 2>/dev/null \
+        | grep -m1 '"tag_name"' | cut -d'"' -f4 || true)
+  [ -n "$tag" ] || die 3 "could not resolve the latest 3x-ui release (network/API)"
+  say "  release: $tag ($ARCH)"
+  url="https://github.com/MHSanaei/3x-ui/releases/download/${tag}/x-ui-linux-${ARCH}.tar.gz"
+  curl -fsSL -o "$tmp/x-ui.tar.gz" "$url" || die 3 "download failed: $url"
+  tar -xzf "$tmp/x-ui.tar.gz" -C "$tmp" || die 3 "extract failed"
+  src=$tmp/x-ui
+  [ -x "$src/x-ui" ] || die 3 "unexpected archive layout (no x-ui binary)"
+  install -d -m 0755 "$PREFIX"
+  cp -a "$src/." "$PREFIX/"
+  chmod 0755 "$PREFIX/x-ui"
+  if [ -d "$PREFIX/bin" ]; then chmod -R 0755 "$PREFIX/bin"; fi
+
+  install -d -m 0755 /etc/x-ui
+  cat > "$UNIT" <<EOF
+[Unit]
+Description=proxyforge panel (3x-ui, loopback only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=$PREFIX
+Environment=XRAY_LOCATION_ASSET=$PREFIX/bin
+ExecStart=$PREFIX/x-ui
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  chmod 0644 "$UNIT"
+  systemctl daemon-reload || die 3 "systemctl daemon-reload failed"
+  say "  unit installed: $UNIT"
+else
+  say "skipping install (--skip-install): seeding only"
+fi
+
+# ------------------------------------------------------------------- backup db
+if [ -f "$DB" ]; then
+  bak="$DB.bak.$(date +%s)"
+  cp -p "$DB" "$bak" || die 3 "could not back up $DB"
+  say "database backed up: $bak"
+else
+  install -d -m 0755 "$(dirname -- "$DB")"
+fi
+
+# ------------------------------------------------------- seed settings + inbounds
+python3 - "$CFG" "$DB" "$KEYS" <<'PY' || die 3 "seeding failed"
+import json, os, re, sqlite3, sys
+
+cfg_p, db_p, keys_d = sys.argv[1:4]
+
+def flat(path):
+    d = {}
+    for raw in open(path, encoding="utf-8"):
+        if raw.lstrip().startswith("#"):
+            continue
+        line = re.split(r"\s+#", raw, maxsplit=1)[0].strip()
+        if not line or ":" not in line:
+            continue
+        k, v = line.split(":", 1)
+        d[k.strip()] = v.strip().strip("'\"")
+    return d
+
+cfg = flat(cfg_p)
+
+def key(name, default=""):
+    p = os.path.join(keys_d, name)
+    try:
+        return open(p, encoding="utf-8").read().strip() or default
+    except OSError:
+        return default
+
+db = sqlite3.connect(db_p)
+db.row_factory = sqlite3.Row
+cur = db.cursor()
+
+# 3x-ui may already own these tables; create only if absent (test-friendly).
+cur.execute("""CREATE TABLE IF NOT EXISTS settings (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 key TEXT UNIQUE, value TEXT)""")
+cur.execute("""CREATE TABLE IF NOT EXISTS inbounds (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 user_id INTEGER, up INTEGER DEFAULT 0, down INTEGER DEFAULT 0,
+                 total INTEGER DEFAULT 0, remark TEXT, enable INTEGER DEFAULT 1,
+                 expiry_time INTEGER DEFAULT 0, listen TEXT, port INTEGER,
+                 protocol TEXT, settings TEXT, stream_settings TEXT,
+                 tag TEXT, sniffing TEXT)""")
+db.commit()
+
+def cols(table):
+    return [r[1] for r in cur.execute(f"PRAGMA table_info({table})")]
+
+scols = cols("settings")
+kcol = "key" if "key" in scols else ("name" if "name" in scols else scols[1])
+vcol = "value" if "value" in scols else scols[-1]
+
+def put(k, v):
+    cur.execute(f"SELECT 1 FROM settings WHERE {kcol}=?", (k,))
+    if cur.fetchone():
+        cur.execute(f"UPDATE settings SET {vcol}=? WHERE {kcol}=?", (str(v), k))
+    else:
+        cur.execute(f"INSERT INTO settings ({kcol},{vcol}) VALUES (?,?)", (k, str(v)))
+
+sub_enabled = "true"
+sub_uri = "https://%s%s/" % (cfg["domain.proxy"], cfg["panel.subPath"])
+settings = {
+    "webListen":     "127.0.0.1",
+    "webPort":       cfg["panel.port"],
+    "webBasePath":   cfg["panel.webBasePath"],
+    "webDomain":     "",
+    # TLS is terminated by nginx edge on 443; the panel itself speaks plain HTTP
+    # on loopback and must not present its own certificate.
+    "webCertFile":   "",
+    "webKeyFile":    "",
+    "subEnable":     sub_enabled,
+    "subListen":     "127.0.0.1",
+    "subPort":       cfg["panel.subPort"],
+    "subPath":       cfg["panel.subPath"],
+    "subURI":        sub_uri,
+    "subDomain":     "",
+    "subCertFile":   "",
+    "subKeyFile":    "",
+    "subClashEnable": "true",
+    "username":      cfg["panel.username"],
+    "password":      cfg["panel.password"],
+}
+for k, v in settings.items():
+    put(k, v)
+
+icols = cols("inbounds")
+uuid = cfg["xray.uuid"]
+email_base = cfg.get("subscription.title", "proxyforge")
+domain = cfg["domain.proxy"]
+
+def inbound_specs():
+    specs = []
+    if cfg.get("panel.inboundReality") == "true":
+        settings_json = {
+            "clients": [{"id": uuid, "flow": "xtls-rprx-vision",
+                         "email": f"{email_base}-reality"}],
+            "decryption": "none",
+            "fallbacks": [],
+        }
+        stream = {
+            "network": "tcp",
+            "security": "reality",
+            "externalProxy": [{"forceTls": "same", "dest": domain,
+                               "port": 443, "remark": ""}],
+            "realitySettings": {
+                "show": False,
+                "xver": 0,
+                "dest": cfg["reality.dest"],
+                "serverNames": [domain],
+                "privateKey": key("reality_x25519.priv"),
+                "shortIds": [key("reality.shortid") or cfg["reality.shortId"]],
+                "settings": {
+                    "publicKey": key("reality_x25519.pub"),
+                    "fingerprint": cfg["reality.clientFingerprint"],
+                    "spiderX": "/",
+                    "serverName": "",
+                },
+            },
+        }
+        specs.append(("proxyforge-reality", int(cfg["port.reality"]),
+                      "vless", settings_json, stream, "proxyforge-reality"))
+    if cfg.get("panel.inboundXhttp") == "true":
+        settings_json = {
+            "clients": [{"id": uuid, "email": f"{email_base}-xhttp"}],
+            "decryption": "none",
+        }
+        stream = {
+            "network": "xhttp",
+            "security": "none",
+            "externalProxy": [{"forceTls": "tls", "dest": domain,
+                               "port": 443, "remark": ""}],
+            "xhttpSettings": {"path": cfg["xhttp.path"],
+                              "mode": cfg["xhttp.mode"], "host": ""},
+        }
+        specs.append(("proxyforge-xhttp", int(cfg["port.xhttp"]),
+                      "vless", settings_json, stream, "proxyforge-xhttp"))
+    return specs
+
+created, kept = [], []
+for remark, port, proto, sin, stream, tag in inbound_specs():
+    cur.execute("SELECT id FROM inbounds WHERE port=? AND listen=?", (port, "127.0.0.1"))
+    row = cur.fetchone()
+    if row is None:
+        cur.execute("SELECT id FROM inbounds WHERE tag=?", (tag,))
+        row = cur.fetchone()
+    if row is not None:
+        kept.append(f"{remark}:{port}")
+        continue
+    values = {
+        "user_id": 1, "up": 0, "down": 0, "total": 0,
+        "remark": remark, "enable": 1, "expiry_time": 0,
+        "listen": "127.0.0.1", "port": port, "protocol": proto,
+        "settings": json.dumps(sin, separators=(",", ":")),
+        "stream_settings": json.dumps(stream, separators=(",", ":")),
+        "tag": tag, "sniffing": json.dumps({"enabled": False}, separators=(",", ":")),
+    }
+    use = {k: v for k, v in values.items() if k in icols}
+    cur.execute("INSERT INTO inbounds (%s) VALUES (%s)"
+                % (",".join(use), ",".join("?" * len(use))), tuple(use.values()))
+    created.append(f"{remark}:{port}")
+
+db.commit()
+
+# ---------------------------------------------------------------- read back proof
+def get(k):
+    cur.execute(f"SELECT {vcol} FROM settings WHERE {kcol}=?", (k,))
+    r = cur.fetchone()
+    return r[0] if r else None
+
+print("settings : webListen=%s subListen=%s webPort=%s subPort=%s base=%s sub=%s"
+      % (get("webListen"), get("subListen"), get("webPort"), get("subPort"),
+         get("webBasePath"), get("subPath")))
+print("subURI   : %s" % get("subURI"))
+print("inbounds : created=[%s] kept=[%s]" % (",".join(created), ",".join(kept)))
+for r in cur.execute("SELECT remark,listen,port FROM inbounds ORDER BY port"):
+    print("  - %s %s:%s" % (r["remark"], r["listen"], r["port"]))
+db.close()
+PY
+
+# ------------------------------------------------------------------- start it
+if [ "$SKIP_INSTALL" = 0 ]; then
+  systemctl enable --now x-ui >/dev/null 2>&1 || die 3 "x-ui service did not start (journalctl -u x-ui)"
+  sleep 1
+  systemctl is-active --quiet x-ui || die 3 "x-ui is not active after start"
+  say "x-ui started (loopback only)"
+fi
+
+say ""
+say "panel is live behind edge"
+say "  panel : https://$DOMAIN$BASEPATH/   (proxy -> $BIND:$PPORT)"
+say "  sub   : https://$DOMAIN$SUBPATH/    (proxy -> $SUBBIND:$SUBPORT)"
+say "  user  : $PUSER   (password: $KEYS/panel.password)"
+say "  tls   : terminated by nginx edge; panel certificates left empty on purpose"
+say ""
+say "next: sudo roles/edge/install.sh --apply   (it picks up the panel blocks)"

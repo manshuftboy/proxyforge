@@ -9,9 +9,10 @@
 #   roles/panel/install.sh --apply    # install + seed settings/inbounds
 #   roles/panel/install.sh --remove   # stop/disable service, keep the database
 #
-#   options: --config FILE  --db PATH  --skip-install  --force
+#   options: --config FILE  --db PATH  --version TAG  --skip-install  --force
 #            --db and --skip-install exist so the seeding step can be tested
 #            against a throwaway SQLite file without touching /etc/x-ui.
+#            --version / PANEL_VERSION: 3.8.0 | v3.8.0 | latest (default v3.8.0)
 #
 # exit: 0 ok · 2 config invalid · 3 install/db failed · 4 precondition unmet
 set -euo pipefail
@@ -22,9 +23,11 @@ ACTION=check
 DB=""
 SKIP_INSTALL=0
 FORCE=0
+WANT_VER=${PANEL_VERSION:-}
 
 UNIT=/etc/systemd/system/x-ui.service
 PREFIX=/usr/local/x-ui
+CLI=/usr/local/bin/x-ui
 
 while [ $# -gt 0 ]; do
   case $1 in
@@ -33,9 +36,10 @@ while [ $# -gt 0 ]; do
     --remove) ACTION=remove; shift ;;
     --config) CFG=$2; shift 2 ;;
     --db) DB=$2; shift 2 ;;
+    --version) WANT_VER=$2; shift 2 ;;
     --skip-install) SKIP_INSTALL=1; shift ;;
     --force) FORCE=1; shift ;;
-    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
     *) printf 'unknown argument: %s\n' "$1" >&2; exit 2 ;;
   esac
 done
@@ -43,6 +47,23 @@ done
 say() { printf '%s\n' "$*"; }
 err() { printf 'error: %s\n' "$*" >&2; }
 die() { local rc=$1; shift; err "$*"; exit "$rc"; }
+
+resolve_ver() {  # "" -> v3.8.0 · latest -> real GitHub tag · 3.8.0/v3.8.0 -> v3.8.0
+  local v tag
+  v=$(printf '%s' "${1:-}" | tr -d '[:space:]')
+  case $v in
+    "")  printf 'v3.8.0'; return 0 ;;
+    latest|LATEST|Latest)
+      tag=$(curl -fsSL --max-time 10 https://api.github.com/repos/MHSanaei/3x-ui/releases/latest 2>/dev/null \
+            | grep -m1 '"tag_name"' | cut -d'"' -f4 || true)
+      [ -n "$tag" ] || die 4 "could not resolve the latest 3x-ui release; pass --version 3.8.0"
+      printf '%s' "$tag"; return 0 ;;
+  esac
+  while :; do case $v in [vV]*) v=${v#?} ;; *) break ;; esac; done
+  printf '%s' "$v" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' \
+    || die 2 "invalid 3x-ui version '${1:-}' (use 3.8.0, v3.8.0 or latest)"
+  printf 'v%s' "$v"
+}
 
 [ -f "$CFG" ] || die 4 "missing $CFG (run scripts/bootstrap.sh first)"
 cfg_get() { awk -v k="$1" -F': *' '$1==k{sub(/^[^:]*:[ ]*/,""); sub(/[ ]+#.*$/,""); gsub(/^"|"$/,""); print; exit}' "$CFG"; }
@@ -66,6 +87,7 @@ PBIN=$(cfg_get panel.binPath)
 IN_REALITY=$(cfg_get panel.inboundReality)
 IN_XHTTP=$(cfg_get panel.inboundXhttp)
 DOMAIN=$(cfg_get domain.proxy)
+PANEL_DOMAIN=${PANEL_DOMAIN:-$DOMAIN}
 P_REALITY=$(cfg_get port.reality)
 P_XHTTP=$(cfg_get port.xhttp)
 KEYS=$(cfg_get keys.dir)
@@ -140,6 +162,8 @@ if [ "$ACTION" = "check" ]; then
   say ""
   say "checks passed. Nothing was written."
   say "  binary : $([ -x "$PBIN" ] && "$PBIN" -v 2>/dev/null || echo 'not installed (will be downloaded on --apply)')"
+  say "  cli    : $([ -x "$CLI" ] && echo present || echo 'not installed')"
+  say "  version: ${WANT_VER:-3.8.0} (normalised to a vX.Y.Z tag on --apply)"
   say "  unit   : $([ -f "$UNIT" ] && echo present || echo 'not installed')"
   say "  db     : $([ -f "$DB" ] && echo present || echo 'will be created')"
   say "Re-run with --apply to install."
@@ -163,7 +187,8 @@ fi
 [ "$(id -u)" = 0 ] || die 4 "--apply needs root"
 
 if [ "$SKIP_INSTALL" = 0 ]; then
-  say "installing 3x-ui into $PREFIX"
+  TAG=$(resolve_ver "$WANT_VER")
+  say "installing 3x-ui $TAG into $PREFIX"
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
   case $(uname -m) in
@@ -171,11 +196,8 @@ if [ "$SKIP_INSTALL" = 0 ]; then
     aarch64|arm64) ARCH=arm64 ;;
     *) die 4 "unsupported architecture: $(uname -m)" ;;
   esac
-  tag=$(curl -fsSL https://api.github.com/repos/MHSanaei/3x-ui/releases/latest 2>/dev/null \
-        | grep -m1 '"tag_name"' | cut -d'"' -f4 || true)
-  [ -n "$tag" ] || die 3 "could not resolve the latest 3x-ui release (network/API)"
-  say "  release: $tag ($ARCH)"
-  url="https://github.com/MHSanaei/3x-ui/releases/download/${tag}/x-ui-linux-${ARCH}.tar.gz"
+  say "  release: $TAG ($ARCH)"
+  url="https://github.com/MHSanaei/3x-ui/releases/download/${TAG}/x-ui-linux-${ARCH}.tar.gz"
   curl -fsSL -o "$tmp/x-ui.tar.gz" "$url" || die 3 "download failed: $url"
   tar -xzf "$tmp/x-ui.tar.gz" -C "$tmp" || die 3 "extract failed"
   src=$tmp/x-ui
@@ -184,6 +206,16 @@ if [ "$SKIP_INSTALL" = 0 ]; then
   cp -a "$src/." "$PREFIX/"
   chmod 0755 "$PREFIX/x-ui"
   if [ -d "$PREFIX/bin" ]; then chmod -R 0755 "$PREFIX/bin"; fi
+
+  # Management CLI on PATH. We only place the script: ProxyForge keeps its own
+  # unit file, and this role never calls the CLI's install/update actions
+  # (those are the only ones that would rewrite $UNIT).
+  if [ -f "$src/x-ui.sh" ]; then
+    install -m 0755 "$src/x-ui.sh" "$CLI"
+    say "  cli: $CLI (start|stop|restart|status|settings|log — do not use its 'install'/'update')"
+  else
+    say "  cli: not shipped in this release, skipped"
+  fi
 
   install -d -m 0755 /etc/x-ui
   cat > "$UNIT" <<EOF
@@ -279,7 +311,8 @@ def put(k, v):
         cur.execute(f"INSERT INTO settings ({kcol},{vcol}) VALUES (?,?)", (k, str(v)))
 
 sub_enabled = "true"
-sub_uri = "https://%s%s/" % (cfg["domain.proxy"], cfg["panel.subPath"])
+panel_domain = os.environ.get("PANEL_DOMAIN") or cfg["domain.proxy"]
+sub_uri = "https://%s%s/" % (panel_domain, cfg["panel.subPath"])
 settings = {
     "webListen":     "127.0.0.1",
     "webPort":       cfg["panel.port"],
@@ -306,7 +339,9 @@ for k, v in settings.items():
 
 icols = cols("inbounds")
 uuid = cfg["xray.uuid"]
-email_base = cfg.get("subscription.title", "proxyforge")
+# first client name comes from subscription.clients (auto-generated by install.sh)
+email_base = (cfg.get("subscription.clients", "").split(",")[0].strip()
+              or cfg.get("subscription.title", "proxyforge"))
 domain = cfg["domain.proxy"]
 
 def inbound_specs():
@@ -408,9 +443,10 @@ fi
 
 say ""
 say "panel is live behind edge"
-say "  panel : https://$DOMAIN$BASEPATH/   (proxy -> $BIND:$PPORT)"
-say "  sub   : https://$DOMAIN$SUBPATH/    (proxy -> $SUBBIND:$SUBPORT)"
+say "  panel : https://$PANEL_DOMAIN$BASEPATH/   (proxy -> $BIND:$PPORT)"
+say "  sub   : https://$PANEL_DOMAIN$SUBPATH/    (proxy -> $SUBBIND:$SUBPORT)"
 say "  user  : $PUSER   (password: $KEYS/panel.password)"
+say "  cli   : $([ -x "$CLI" ] && echo "$CLI" || echo 'not installed')"
 say "  tls   : terminated by nginx edge; panel certificates left empty on purpose"
 say ""
 say "next: sudo roles/edge/install.sh --apply   (it picks up the panel blocks)"

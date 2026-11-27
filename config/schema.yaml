@@ -70,6 +70,7 @@ subscription.auth: string optional ^[A-Za-z0-9._/=-]{4,64}$
 # the sole owner of TCP/443 and proxies to panel.bind:panel.port behind
 # panel.webBasePath. The panel owns the REALITY inbound on port.reality.
 panel.enabled: bool required
+panel.domain: string optional ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$
 panel.bind: string required ^127\.0\.0\.1$
 panel.port: int required ^[0-9]{4,5}$
 panel.webBasePath: string required ^/[A-Za-z0-9._~/-]{4,64}$

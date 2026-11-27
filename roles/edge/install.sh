@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # proxyforge — roles/edge/install.sh
 # Installs the 443 decision layer: SNI router + masquerade site + fail-closed
-# default server. Touches nginx and the cover-site tree ONLY.
+# default server, the :80 ACME vhost, and webroot certificate issuance.
+# Touches nginx, the cover-site tree, /var/www/certbot and the certbot hook.
 # It never edits DNS, ufw, iptables, nft or NAT rules.
 #
 #   roles/edge/install.sh --check     # default: render + assert contract, no writes
@@ -9,6 +10,8 @@
 #   roles/edge/install.sh --remove    # drop our files, reload
 #
 #   options: --config FILE  --build DIR  --force  --allow-missing-cert
+#            --set KEY=VALUE  (override config keys, repeatable)
+#            PANEL_DOMAIN=<host> adds a second certificate SAN (the panel vhost).
 #
 # exit: 0 ok · 2 config/render invalid · 3 nginx -t failed · 4 precondition unmet
 set -euo pipefail
@@ -19,10 +22,14 @@ BUILD=""
 ACTION=check
 FORCE=0
 ALLOW_NOCERT=0
+RENDER_SETS=""
 
 STREAM_DIR=/etc/nginx/stream.d
 CONF_DIR=/etc/nginx/conf.d
 SITE_DIR=/var/www/proxyforge-cover
+WEBROOT=/var/www/certbot
+ACME_CONF=/etc/nginx/conf.d/proxyforge-acme.conf
+DEPLOY_HOOK=/etc/letsencrypt/renewal-hooks/deploy/proxyforge-reload-nginx.sh
 MARKER='# managed by proxyforge/roles/edge'
 
 while [ $# -gt 0 ]; do
@@ -32,6 +39,7 @@ while [ $# -gt 0 ]; do
     --remove) ACTION=remove; shift ;;
     --config) CFG=$2; shift 2 ;;
     --build) BUILD=$2; shift 2 ;;
+    --set) RENDER_SETS="${RENDER_SETS}--set $2 "; shift 2 ;;
     --force) FORCE=1; shift ;;
     --allow-missing-cert) ALLOW_NOCERT=1; shift ;;
     -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
@@ -43,11 +51,115 @@ say() { printf '%s\n' "$*"; }
 err() { printf 'error: %s\n' "$*" >&2; }
 die() { local rc=$1; shift; err "$*"; exit "$rc"; }
 
+# ------------------------------------------------------------- cert plumbing ---
+acme_names() {  # every hostname the certificate must cover
+  printf '%s\n' "$DOMAIN_PROXY"
+  [ "$PANEL_DOMAIN" = "$DOMAIN_PROXY" ] || printf '%s\n' "$PANEL_DOMAIN"
+}
+
+panel_cert_names() {  # hostnames for panel.domain cert (only when different)
+  [ "$PANEL_DOMAIN" = "$DOMAIN_PROXY" ] || printf '%s\n' "$PANEL_DOMAIN"
+}
+
+install_deploy_hook() {  # reload nginx after every renewal, only if config is valid
+  install -d -m 0755 "$(dirname -- "$DEPLOY_HOOK")"
+  cat > "$DEPLOY_HOOK" <<'EOF'
+#!/bin/sh
+# proxyforge — Certbot deploy hook: reload only when nginx accepts the config.
+nginx -t && systemctl reload nginx
+EOF
+  chmod 0755 "$DEPLOY_HOOK"
+}
+
+install_acme_vhost() {  # plain HTTP on :80, challenge only, everything else 301
+  install -d -m 0755 "$WEBROOT/.well-known/acme-challenge"
+  local names
+  names=$(acme_names | tr '\n' ' ' | sed 's/ *$//')
+  cat > "$ACME_CONF" <<EOF
+# managed by proxyforge/roles/edge — ACME http-01 (plain :80, never TLS)
+server {
+    listen 80;
+    listen [::]:80;
+    server_name $names;
+
+    location ^~ /.well-known/acme-challenge/ {
+        root $WEBROOT;
+        default_type text/plain;
+    }
+
+    location / {
+        return 301 https://\$host\$request_uri;
+    }
+}
+EOF
+  chmod 0644 "$ACME_CONF"
+}
+
+issue_cert() {
+  command -v certbot >/dev/null 2>&1 || die 4 "certbot is not installed (apt-get install certbot)"
+  [ -n "$ACME_EMAIL" ] || die 2 "edge.acmeEmail is empty — Certbot needs a contact address"
+  local d args=""
+  while IFS= read -r d; do args="$args -d $d"; done < <(acme_names)
+  say "issuing certificate (webroot $WEBROOT):$args"
+  # shellcheck disable=SC2086
+  certbot certonly --webroot -w "$WEBROOT" $args --expand --non-interactive \
+      --agree-tos -m "$ACME_EMAIL" --deploy-hook "$DEPLOY_HOOK" \
+    || die 3 "certbot failed — see /var/log/letsencrypt/letsencrypt.log"
+  [ -r "$CERT" ] && [ -r "$KEY" ] || die 3 "certbot succeeded but $CERT is unreadable"
+  say "certificate ready: $CERT"
+}
+
+issue_panel_cert() {  # separate cert for panel.domain when different
+  [ "$PANEL_DOMAIN" = "$DOMAIN_PROXY" ] && return 0
+  command -v certbot >/dev/null 2>&1 || die 4 "certbot is not installed (apt-get install certbot)"
+  [ -n "$ACME_EMAIL" ] || die 2 "edge.acmeEmail is empty — Certbot needs a contact address"
+  local d args="" pcert pkey
+  pcert="/etc/letsencrypt/live/$PANEL_DOMAIN/fullchain.pem"
+  pkey="/etc/letsencrypt/live/$PANEL_DOMAIN/privkey.pem"
+  while IFS= read -r d; do args="$args -d $d"; done < <(panel_cert_names)
+  say "issuing panel certificate (webroot $WEBROOT):$args"
+  # shellcheck disable=SC2086
+  certbot certonly --webroot -w "$WEBROOT" $args --non-interactive \
+      --agree-tos -m "$ACME_EMAIL" --deploy-hook "$DEPLOY_HOOK" \
+    || die 3 "certbot failed for panel domain — see /var/log/letsencrypt/letsencrypt.log"
+  [ -r "$pcert" ] && [ -r "$pkey" ] || die 3 "certbot succeeded but panel cert is unreadable"
+  say "panel certificate ready: $pcert"
+}
+
+use_webroot_for_renewal() {  # $1 = cert name; converts a standalone renewal to webroot
+  local f=/etc/letsencrypt/renewal/$1.conf d
+  [ -f "$f" ] || return 0
+  grep -q '^authenticator = webroot' "$f" && return 0
+  sed -i 's|^authenticator = .*|authenticator = webroot|' "$f"
+  grep -q '^webroot_path' "$f" || sed -i "/^\[renewalparams\]/a webroot_path = $WEBROOT," "$f"
+  if ! grep -q '^\[\[webroot_map\]\]' "$f"; then
+    printf '[[webroot_map]]\n' >> "$f"
+    while IFS= read -r d; do printf '%s = %s\n' "$d" "$WEBROOT"; done < <(acme_names) >> "$f"
+  fi
+  say "renewal switched to webroot: $f"
+}
+
+use_webroot_for_renewal_panel() {  # $1 = panel domain
+  [ "$1" = "$DOMAIN_PROXY" ] && return 0
+  local f=/etc/letsencrypt/renewal/$1.conf d
+  [ -f "$f" ] || return 0
+  grep -q '^authenticator = webroot' "$f" && return 0
+  sed -i 's|^authenticator = .*|authenticator = webroot|' "$f"
+  grep -q '^webroot_path' "$f" || sed -i "/^\[renewalparams\]/a webroot_path = $WEBROOT," "$f"
+  if ! grep -q '^\[\[webroot_map\]\]' "$f"; then
+    printf '[[webroot_map]]\n' >> "$f"
+    while IFS= read -r d; do printf '%s = %s\n' "$d" "$WEBROOT"; done < <(panel_cert_names) >> "$f"
+  fi
+  say "panel renewal switched to webroot: $f"
+}
+
 [ -f "$CFG" ] || die 4 "missing $CFG (run scripts/bootstrap.sh first)"
 
 cfg_get() { awk -v k="$1" -F': *' '$1==k{sub(/^[^:]*:[ ]*/,""); sub(/[ ]+#.*$/,""); gsub(/^"|"$/,""); print; exit}' "$CFG"; }
 
 DOMAIN_PROXY=$(cfg_get domain.proxy)
+PANEL_DOMAIN=${PANEL_DOMAIN:-$DOMAIN_PROXY}
+ACME_EMAIL=$(cfg_get edge.acmeEmail)
 PORT_MASQ=$(cfg_get port.masq)
 PORT_REALITY=$(cfg_get port.reality)
 EDGE_PORT=$(cfg_get edge.listenPort)
@@ -55,6 +167,10 @@ CERT=$(cfg_get tls.certFile)
 KEY=$(cfg_get tls.keyFile)
 OCSP=$(cfg_get tls.ocspStapling)
 DRS=$(cfg_get tls.drsEnable)
+
+# panel.domain from config (defaults to domain.proxy if empty)
+PANEL_DOMAIN_CFG=$(cfg_get panel.domain)
+[ -n "$PANEL_DOMAIN_CFG" ] && PANEL_DOMAIN="$PANEL_DOMAIN_CFG"
 
 for v in DOMAIN_PROXY PORT_MASQ PORT_REALITY EDGE_PORT CERT KEY; do
   [ -n "${!v}" ] || die 2 "config is missing a value for $v"
@@ -66,7 +182,8 @@ done
 say "rendering into $BUILD"
 rc=0
 errfile=$(mktemp)
-"$ROOT/scripts/render.sh" --config "$CFG" --out "$BUILD" >/dev/null 2>"$errfile" || rc=$?
+# shellcheck disable=SC2086
+"$ROOT/scripts/render.sh" --config "$CFG" --out "$BUILD" $RENDER_SETS >/dev/null 2>"$errfile" || rc=$?
 if [ "$rc" -ne 0 ]; then
   sed 's/^/  /' "$errfile" >&2 || true
   rm -f "$errfile"
@@ -117,9 +234,20 @@ need "$STREAM_CONF" "ssl_preread on;"
 DM=${DOMAIN_PROXY//./[.]}
 need_re "$STREAM_CONF" "^[[:space:]]*default[[:space:]]+127[.]0[.]0[.]1:$PORT_MASQ;"
 need_re "$STREAM_CONF" "^[[:space:]]*$DM[[:space:]]+127[.]0[.]0[.]1:$PORT_REALITY;"
+# panel.domain SNI route to masquerade port (only when different)
+if [ "$PANEL_DOMAIN" != "$DOMAIN_PROXY" ]; then
+  PM=${PANEL_DOMAIN//./[.]}
+  need_re "$STREAM_CONF" "^[[:space:]]*$PM[[:space:]]+127[.]0[.]0[.]1:$PORT_MASQ;"
+fi
 need "$HTTP_CONF" "ssl_reject_handshake on;"
 need "$HTTP_CONF" "return 444;"
 need "$HTTP_CONF" "listen 127.0.0.1:$PORT_MASQ ssl default_server;"
+# panel HTTPS server block when panel.domain differs
+if [ "$PANEL_DOMAIN" != "$DOMAIN_PROXY" ]; then
+  need "$HTTP_CONF" "server_name $PANEL_DOMAIN;"
+  need "$HTTP_CONF" "listen 127.0.0.1:$PORT_MASQ ssl;"
+  need "$HTTP_CONF" "http2 on;"
+fi
 
 # the reject block must never present a certificate
 if awk '/ssl_reject_handshake on;/{f=1} f&&/ssl_certificate /{print "leak"}' "$HTTP_CONF" | grep -q leak; then
@@ -191,7 +319,7 @@ fi
 if [ "$ACTION" = remove ]; then
   [ "$(id -u)" = 0 ] || die 4 "--remove needs root"
   removed=0
-  for f in "$STREAM_DIR/proxyforge-edge.conf" "$CONF_DIR/proxyforge-site.conf"; do
+  for f in "$STREAM_DIR/proxyforge-edge.conf" "$CONF_DIR/proxyforge-site.conf" "$ACME_CONF"; do
     if [ -f "$f" ] && head -1 "$f" | grep -qF "$MARKER"; then
       rm -f "$f"; removed=$((removed+1)); say "removed $f"
     fi
@@ -222,18 +350,51 @@ if [ "$port_busy" != "" ] && [ "$FORCE" = 0 ]; then
   fi
 fi
 
-if [ "$cert_state" != ok ] && [ "$ALLOW_NOCERT" = 0 ]; then
-  err "no readable certificate at $CERT"
-  say "issue one first, from this host (port 80 block is installed by this role):" >&2
-  say "  certbot certonly --webroot -w $SITE_DIR/acme -d $DOMAIN_PROXY" >&2
-  say "then re-run --apply. (--allow-missing-cert is for staging only.)" >&2
-  exit 4
-fi
-
-install -d -m 0755 "$STREAM_DIR" "$CONF_DIR" "$SITE_DIR/acme" "$SITE_DIR/html"
+install -d -m 0755 "$STREAM_DIR" "$CONF_DIR" "$SITE_DIR/html" "$WEBROOT/.well-known/acme-challenge"
 cp -a "$ROOT/roles/edge/site-masquerade/." "$SITE_DIR/html/"
 find "$SITE_DIR/html" -type d -exec chmod 0755 {} +
 find "$SITE_DIR/html" -type f -exec chmod 0644 {} +
+
+install_deploy_hook
+
+# The http-01 answer has to be live BEFORE Certbot runs, otherwise webroot
+# issuance (and every renewal) fails on an unreachable challenge.
+install_acme_vhost
+if nginx -t 2>/dev/null; then
+  if systemctl is-active --quiet nginx 2>/dev/null; then
+    systemctl reload nginx 2>/dev/null || true
+  else
+    systemctl start nginx 2>/dev/null || true
+  fi
+  say "acme vhost live on :80 -> $WEBROOT"
+else
+  die 3 "nginx -t failed with the ACME vhost in place — fix the existing nginx config first"
+fi
+
+if [ "$cert_state" != ok ]; then
+  if [ "$ALLOW_NOCERT" = 1 ]; then
+    say "no certificate at $CERT (--allow-missing-cert): issuance skipped"
+  else
+    issue_cert
+  fi
+fi
+# a certificate issued elsewhere (standalone) would break renewal once nginx
+# owns :80 — pin it to webroot instead of re-issuing and burning rate limits.
+use_webroot_for_renewal "$DOMAIN_PROXY"
+
+# separate cert for panel.domain when different
+if [ "$PANEL_DOMAIN" != "$DOMAIN_PROXY" ]; then
+  pcert="/etc/letsencrypt/live/$PANEL_DOMAIN/fullchain.pem"
+  pkey="/etc/letsencrypt/live/$PANEL_DOMAIN/privkey.pem"
+  if [ ! -r "$pcert" ] || [ ! -r "$pkey" ]; then
+    if [ "$ALLOW_NOCERT" = 1 ]; then
+      say "no panel certificate at $pcert (--allow-missing-cert): issuance skipped"
+    else
+      issue_panel_cert
+    fi
+  fi
+  use_webroot_for_renewal_panel "$PANEL_DOMAIN"
+fi
 
 { printf '%s\n' "$MARKER"; cat "$STREAM_CONF"; } > "$STREAM_DIR/proxyforge-edge.conf"
 { printf '%s\n' "$MARKER"; cat "$HTTP_CONF"; }   > "$CONF_DIR/proxyforge-site.conf"
@@ -277,6 +438,9 @@ say "  listening : :$EDGE_PORT  (single owner)"
 say "  $DOMAIN_PROXY -> 127.0.0.1:$PORT_REALITY   (REALITY)"
 say "  everything else -> 127.0.0.1:$PORT_MASQ   (cover site / reject)"
 say "  cover site: $SITE_DIR/html"
+say "  certificate: $CERT"
+say "  renewal    : webroot $WEBROOT + hook $DEPLOY_HOOK"
+say "               (certbot renew --dry-run to prove it)"
 say ""
 say "verify from outside (must see the cover site, never a reset):"
 say "  openssl s_client -connect <your-ip>:$EDGE_PORT -servername $DOMAIN_PROXY </dev/null | head -20"

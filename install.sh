@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# proxyforge — one-line installer (v2, panel edition)
+# proxyforge — one-line installer (v3)
 # Fresh Ubuntu VPS -> working stack: nginx edge on 443, 3x-ui panel behind it,
-# optional Hysteria2, botguard, then verification. Idempotent where it matters.
+# Hysteria2, botguard, then verification. Three questions, no other prompts.
 #
 #   bash <(curl -fsSL https://raw.githubusercontent.com/manshuftboy/proxyforge/main/install.sh)
 #   ./install.sh --dry-run      # print the plan and run read-only checks only
 #   ./install.sh --help
 #
 #   env: PROXYFORGE_DIR (default /opt/proxyforge)  PROXYFORGE_REPO  PROXYFORGE_REF
-#        plus any wizard answer: DOMAIN_MAIN, PANEL_ENABLED, HYSTERIA_ENABLED, ...
+#        SUBS  MASQ_SITE  PANEL_VERSION   (pre-answer the three questions)
 #
 # exit: 0 ok · 1 user/abort · 2 config invalid · 3 a step failed · 4 precondition unmet
 set -euo pipefail
@@ -110,7 +110,9 @@ SERVER_IP=$(curl -fsSL --max-time 5 https://api.ipify.org 2>/dev/null || true)
 say "  public ip: ${SERVER_IP:-<unknown>}"
 
 # ------------------------------------------------------------------ wizard ---
-step "wizard"
+# Exactly three questions. Everything else (panel path, username, password,
+# first client name, subscription secret) is generated here, never asked.
+step "wizard (3 questions)"
 ask() {  # ask VAR "prompt" default
   local name=$1 prompt=$2 def=${3:-} ans envval
   envval=${!name:-}
@@ -125,27 +127,65 @@ ask() {  # ask VAR "prompt" default
   printf -v "$name" '%s' "${ans:-$def}"
 }
 
-ask_bool() {  # ask_bool VAR "prompt" default
-  local name=$1 prompt=$2 def=${3:-true} ans
-  ask "$name" "$prompt (y/n)" "$def"
-  case ${!name} in
-    y|Y|yes|true|1)  printf -v "$name" '%s' true ;;
-    n|N|no|false|0)  printf -v "$name" '%s' false ;;
-    *) die 1 "$name must be y or n (got '${!name}')" ;;
-  esac
+rand_hex() {  # rand_hex BYTES
+  if command -v openssl >/dev/null 2>&1; then openssl rand -hex "$1"
+  else head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; fi
 }
 
-ask DOMAIN_MAIN "main domain (apex is not used)" "example.com"
-ask DOMAIN_PROXY "REALITY subdomain" "edge.$DOMAIN_MAIN"
-ask_bool PANEL_ENABLED "install the 3x-ui panel (behind nginx)" "true"
-ask DOMAIN_CDN "XHTTP/CDN subdomain (blank = none)" ""
-ask_bool HYSTERIA_ENABLED "enable Hysteria2 on UDP/443" "false"
-ask CERT_EMAIL "email for Certbot" "admin@$DOMAIN_MAIN"
-ask DOMAIN_MASQ "cover site to impersonate" "cover.example.org"
+resolve_panel_ver() {  # -> vX.Y.Z ; "" -> v3.8.0 ; latest -> real GitHub tag
+  local v tag
+  v=$(printf '%s' "${1:-}" | tr -d '[:space:]')
+  case $v in
+    "")  printf 'v3.8.0'; return 0 ;;
+    latest|LATEST|Latest)
+      if [ "$DRY_RUN" = 1 ]; then printf 'latest'; return 0; fi
+      tag=$(curl -fsSL --max-time 10 https://api.github.com/repos/MHSanaei/3x-ui/releases/latest 2>/dev/null \
+            | grep -m1 '"tag_name"' | cut -d'"' -f4 || true)
+      [ -n "$tag" ] || die 4 "could not resolve the latest 3x-ui release; pass a version such as 3.8.0"
+      printf '%s' "$tag"; return 0 ;;
+  esac
+  while :; do case $v in [vV]*) v=${v#?} ;; *) break ;; esac; done
+  printf '%s' "$v" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' \
+    || die 2 "invalid 3x-ui version '$1' (use 3.8.0, v3.8.0 or latest)"
+  printf 'v%s' "$v"
+}
 
-[ -n "$DOMAIN_CDN" ] || DOMAIN_CDN="cdn.$DOMAIN_MAIN"
-if [ "$DOMAIN_PROXY" = "$DOMAIN_MAIN" ]; then die 2 "domain.proxy must be a subdomain, not the apex"; fi
-[ -n "$CERT_EMAIL" ] || die 2 "a Certbot email is required"
+# 1/3 — subdomains: "<reality>,<panel>[,<subscription>]"
+ask SUBS "subdomains <reality>,<panel>[,<subscription>]" "edge.example.com,panel.example.com"
+IFS=', ' read -r -a _subs <<< "$SUBS"
+DOMAIN_PROXY=${_subs[0]:-}
+DOMAIN_PANEL=${_subs[1]:-}
+DOMAIN_SUB=${_subs[2]:-}
+DOMAIN_MAIN=${DOMAIN_PROXY#*.}
+[ -n "$DOMAIN_PANEL" ] || DOMAIN_PANEL="panel.$DOMAIN_MAIN"
+[ -n "$DOMAIN_SUB" ]   || DOMAIN_SUB=$DOMAIN_PANEL
+
+# 2/3 — masquerade cover site: "local" (bundled) or a domain to impersonate
+ask MASQ_SITE "cover site (local = bundled site, or a domain)" "local"
+
+# 3/3 — 3x-ui version, default 3.8.0
+ask PANEL_VERSION "3x-ui version (3.8.0 | latest)" "3.8.0"
+PANEL_TAG=$(resolve_panel_ver "$PANEL_VERSION")
+
+# generated, never asked
+PANEL_ENABLED=true
+HYSTERIA_ENABLED=true
+DOMAIN_CDN="cdn.$DOMAIN_MAIN"
+CERT_EMAIL="admin@$DOMAIN_MAIN"
+PANEL_USER="pf$(rand_hex 3)"
+INITIAL_CLIENT="client-$(rand_hex 3)"
+SUB_AUTH=$(printf 'sub-%s' "$(rand_hex 8)")
+if [ "${MASQ_SITE:-local}" = local ] || [ -z "${MASQ_SITE:-}" ]; then
+  REALITY_MODE=selfsteal
+  DOMAIN_MASQ=$DOMAIN_PROXY
+else
+  REALITY_MODE=remote
+  DOMAIN_MASQ=$MASQ_SITE
+fi
+
+[ -n "$DOMAIN_PROXY" ] || die 2 "the REALITY subdomain is required"
+[ "$DOMAIN_PROXY" = "$DOMAIN_MAIN" ] && die 2 "domain.proxy must be a subdomain, not the apex"
+[ "$DOMAIN_PANEL" = "$DOMAIN_PROXY" ] && die 2 "the panel subdomain must differ from the REALITY subdomain"
 
 case $DOMAIN_MAIN in example.com|example.net|example.org)
   [ "$DRY_RUN" = 1 ] || die 2 "refusing to install with the placeholder domain $DOMAIN_MAIN" ;;
@@ -169,12 +209,15 @@ cat <<PLAN
           curl openssl dnsutils netcat-openbsd jq
   2. sysctl: BBR + buffers (/etc/sysctl.d/99-proxyforge.conf)
   3. ufw: allow $SSH_PORT/tcp, 443/tcp$( [ "$HYSTERIA_ENABLED" = true ] && echo ', 443/udp' )
-  4. dns check, certbot for $DOMAIN_PROXY (80/tcp opened only for issuance)
+  4. dns check, certbot for $DOMAIN_PROXY and $DOMAIN_PANEL (80/tcp opened only for issuance)
   5. scripts/bootstrap.sh + wizard values -> config/config.yaml
   6. scripts/render.sh --check
-  7. roles: $( [ "$PANEL_ENABLED" = true ] && echo 'panel' || echo 'xray' )$( [ "$HYSTERIA_ENABLED" = true ] && echo ', hysteria' ), botguard, edge
+  7. roles: panel (3x-ui $PANEL_TAG), hysteria, botguard, edge
   8. scripts/status.sh + roles/verify/check.sh
   9. credentials -> $CRED (mode 600)
+
+  reality  : $DOMAIN_PROXY   panel: $DOMAIN_PANEL   sub: $DOMAIN_SUB
+  cover    : $DOMAIN_MASQ ($REALITY_MODE)   panel user: $PANEL_USER
 PLAN
 
 if [ "$DRY_RUN" = 1 ]; then
@@ -226,10 +269,19 @@ chmod 0755 /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh
 
 # ----------------------------------------------------------------- bootstrap ---
 step "config"
-DOMAIN_MAIN=$DOMAIN_MAIN DOMAIN_PROXY=$DOMAIN_PROXY DOMAIN_CDN=$DOMAIN_CDN \
-DOMAIN_MASQ=$DOMAIN_MASQ EDGE_ACME_EMAIL=$CERT_EMAIL PANEL_ENABLED=$PANEL_ENABLED \
-HYSTERIA_PORT=443 HYSTERIA_HOP=false \
-  run scripts/bootstrap.sh --force
+# every bootstrap prompt is pre-answered: stdin is /dev/null, so nothing can block
+DOMAIN_MAIN="$DOMAIN_MAIN" DOMAIN_PROXY="$DOMAIN_PROXY" DOMAIN_CDN="$DOMAIN_CDN" \
+DOMAIN_MASQ="$DOMAIN_MASQ" EDGE_ACME_EMAIL="$CERT_EMAIL" \
+EDGE_LISTEN_PORT=443 PORT_REALITY=9443 PORT_MASQ=8443 PORT_XHTTP=9444 \
+REALITY_DEST_MODE="$REALITY_MODE" REALITY_FP=chrome \
+HYSTERIA_OBFS=salamander HYSTERIA_HOP=false HYSTERIA_PORT=443 \
+HYSTERIA_SNIGUARD=disable HYSTERIA_MASQ="https://$DOMAIN_MASQ/" \
+BOTGUARD_RATE=10r/s BOTGUARD_BURST=20 BOTGUARD_CIDRS="" \
+SUB_TITLE=proxyforge SUB_BASEURL="https://$DOMAIN_SUB/" \
+SUB_CLIENTS="$INITIAL_CLIENT" SUB_AUTH="$SUB_AUTH" \
+PANEL_ENABLED=true PANEL_PORT=2053 PANEL_SUBPORT=2096 PANEL_USER="$PANEL_USER" \
+KEYS_DIR=config/keys \
+  run scripts/bootstrap.sh --force </dev/null
 
 # wizard values that bootstrap does not model, written with python (idempotent)
 /usr/bin/python3 - "$ROOT/config/config.yaml" "$PANEL_ENABLED" "$HYSTERIA_ENABLED" "$DOMAIN_PROXY" <<'PY'
@@ -271,20 +323,16 @@ run scripts/render.sh --out "build/$DOMAIN_PROXY"
 
 # --------------------------------------------------------------------- roles ---
 step "roles (check)"
-ROLES=""
-if [ "$PANEL_ENABLED" = true ]; then ROLES="panel"; else ROLES="xray"; fi
-if [ "$HYSTERIA_ENABLED" = true ]; then ROLES="$ROLES hysteria"; fi
-ROLES="$ROLES botguard edge"
-if [ "$PANEL_ENABLED" = false ]; then ROLES="$ROLES subscription"; fi
+ROLES="panel hysteria botguard edge"
 
 for r in $ROLES; do
-  run "roles/$r/install.sh" --check
+  run env PANEL_VERSION="$PANEL_TAG" PANEL_DOMAIN="$DOMAIN_PANEL" "roles/$r/install.sh" --check
 done
 
 step "roles (apply)"
 for r in $ROLES; do
   say "  -> $r"
-  run "roles/$r/install.sh" --apply
+  run env PANEL_VERSION="$PANEL_TAG" PANEL_DOMAIN="$DOMAIN_PANEL" "roles/$r/install.sh" --apply
 done
 
 # ------------------------------------------------------------------- verify ---
@@ -298,12 +346,13 @@ PANEL_USER=$(awk -F': *' '$1=="panel.username"{print $2; exit}' config/config.ya
 PANEL_BASE=$(awk -F': *' '$1=="panel.webBasePath"{print $2; exit}' config/config.yaml)
 SUB_PATH=$(awk -F': *' '$1=="panel.subPath"{print $2; exit}' config/config.yaml)
 PANEL_PASS=$(cat config/keys/panel.password 2>/dev/null || true)
-PANEL_URL="https://$DOMAIN_PROXY$PANEL_BASE/"
-SUB_URL="https://$DOMAIN_PROXY$SUB_PATH/"
+PANEL_URL="https://$DOMAIN_PANEL$PANEL_BASE/"
+SUB_URL="https://$DOMAIN_SUB$SUB_PATH/"
 
 {
   echo "# proxyforge credentials — generated $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "panel_url:  $PANEL_URL"
+  echo "panel_ver:  $PANEL_TAG"
   echo "panel_user: ${PANEL_USER:-admin}"
   echo "panel_pass: ${PANEL_PASS:-<see 3x-ui settings>}"
   echo "sub_url:    $SUB_URL"

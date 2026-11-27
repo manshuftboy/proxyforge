@@ -85,6 +85,7 @@ subscription.auth: change-me-sub-9f4b2d
 # Loopback only. nginx edge keeps TCP/443 and proxies here behind webBasePath,
 # so the panel never binds a public port and never competes with edge.
 panel.enabled: true
+panel.domain: ""  # Optional: separate domain for panel HTTPS (e.g. panel.example.com). Empty = same as domain.proxy.
 panel.bind: 127.0.0.1
 panel.port: 2053
 panel.webBasePath: /change-me-panel-7c1d

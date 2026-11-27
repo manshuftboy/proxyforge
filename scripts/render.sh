@@ -180,6 +180,13 @@ def strip_block(text, begin, end):
     return "".join(out)
 
 panel_on = cfg.get("panel.enabled") == "true"
+# panel.domain defaults to domain.proxy when not set
+if panel_on and not cfg.get("panel.domain"):
+    cfg["panel.domain"] = cfg["domain.proxy"]
+# panel HTTPS block is only needed when panel.domain differs from domain.proxy
+panel_https_on = panel_on and cfg["panel.domain"] != cfg["domain.proxy"]
+# panel SNI route only needed when panel.domain differs from domain.proxy
+panel_sni_on = panel_on and cfg["panel.domain"] != cfg["domain.proxy"]
 written = 0
 for src in files:
     text = src.read_text(encoding="utf-8")
@@ -196,6 +203,11 @@ for src in files:
     if not panel_on:
         body = strip_block(body, "#PF-PANEL-BEGIN", "#PF-PANEL-END")
         body = strip_block(body, "#PF-PANEL-MAP-BEGIN", "#PF-PANEL-MAP-END")
+        body = strip_block(body, "#PF-PANEL-HTTPS-BEGIN", "#PF-PANEL-HTTPS-END")
+        body = strip_block(body, "#PF-PANEL-SNI-BEGIN", "#PF-PANEL-SNI-END")
+    elif not panel_https_on:
+        body = strip_block(body, "#PF-PANEL-HTTPS-BEGIN", "#PF-PANEL-HTTPS-END")
+        body = strip_block(body, "#PF-PANEL-SNI-BEGIN", "#PF-PANEL-SNI-END")
     dst = pathlib.Path(out_p) / src.relative_to(tpl_p).with_suffix("")
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_text(body, encoding="utf-8")

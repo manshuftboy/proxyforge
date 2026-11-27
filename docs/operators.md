@@ -110,8 +110,7 @@ sudo roles/subscription/install.sh --apply   # re-issue client links
 sudo systemctl restart proxyforge-xray proxyforge-hysteria
 ```
 
-Rotate certificates with your ACME client as usual, then `sudo nginx -t &&
-sudo systemctl reload nginx`.
+Rotate certificates with your ACME client as usual, then `sudo nginx -t && sudo systemctl reload nginx`. If `panel.domain` ≠ `domain.proxy`, the panel cert renews separately (webroot hook).
 
 ---
 

@@ -14,6 +14,9 @@ map $ssl_preread_server_name $pf_edge_upstream {
     hostnames;
     default               127.0.0.1:{{ port.masq }};
     {{ domain.proxy }}    127.0.0.1:{{ port.reality }};
+    #PF-PANEL-SNI-BEGIN
+    {{ panel.domain }}    127.0.0.1:{{ port.masq }};
+    #PF-PANEL-SNI-END
 }
 
 server {

@@ -114,11 +114,14 @@ proxyforge/
 
 ---
 
-### ۳.۷ `panel` — 3x-ui پشت edge (v2)
+### ۳.۷ `panel` — 3x-ui پشت edge (v3)
 
 - تنها رابط مدیریت: **MHSanaei/3x-ui**، با وب‌UI روی `127.0.0.1:<panel.port>` (نمونه ۲۰۵۳) و سرور اشتراک روی `127.0.0.1:<panel.subPort>` (نمونه ۲۰۹۶).
 - هر دو مسیر مخفی‌اند (`panel.webBasePath`، `panel.subPath`) و فقط از طریق `edge` با `location ^~` پروکسی می‌شوند؛ مسیر خالی (`/`) دست‌نخورده و مال سایت پوششی + botguard است.
-- TLS پنل **خالی** می‌ماند (`webCertFile`/`webKeyFile`/`subCertFile`/`subKeyFile` = "") چون nginx روی ۴۴۳ خاتمه می‌دهد؛ پنل روی loopback فقط HTTP ساده دارد.
+- **TLS پنل جداگانه (v3):** اگر `panel.domain` با `domain.proxy` متفاوت باشد، یک گواهی Let's Encrypt جداگانه برای `panel.domain` صادر می‌شود (webroot، نه `--expand` روی گواهی اصلی). Nginx یک بلوک `server` جداگانه HTTPS روی `listen 127.0.0.1:<port.masq> ssl; http2 on;` برای `panel.domain` می‌سازد که مسیر مخفی پنل را به `http://127.0.0.1:<panel.port>` (با هدرهای کامل WebSocket) پروکسی می‌کند و ریشه `/` روی `panel.domain` پاسخ `444` می‌دهد.
+- در SNI-router (لایه `edge` / stream)، اگر `panel.domain` ≠ `domain.proxy` باشد، یک ردیف SNI برای `panel.domain` → `127.0.0.1:<port.masq>` اضافه می‌شود.
+- اگر `panel.domain` خالی یا برابر `domain.proxy` باشد: **هیچ بلوک HTTPS جداگانه و هیچ ردیف SNI برای پنل ساخته نمی‌شود** — پنل از همان گواهی و مسیر `domain.proxy` پوشش داده می‌شود (حالت v2).
+- TLS پنل در 3x-ui **خالی** می‌ماند (`webCertFile`/`webKeyFile`/`subCertFile`/`subKeyFile` = "") چون nginx روی ۴۴۳ خاتمه می‌دهد؛ پنل روی loopback فقط HTTP ساده دارد.
 - اینباندهای REALITY (`:9443`) و XHTTP (`:9444`) داخل پنل ساخته می‌شوند، هر دو روی loopback، با `streamSettings.externalProxy` روی دامنه و پورت ۴۴۳ (`forceTls: same` برای REALITY، `tls` برای XHTTP) تا کلاینت‌ها آدرس عمومی ۴۴۳ را ببینند.
 - ساخت اینباند idempotent است: اگر روی همان پورت اینباندی وجود داشت، دوباره ساخته نمی‌شود و کاربران قبلی دست نمی‌خورند.
 - `panel.bind` و `panel.subBind` تنها `127.0.0.1` پذیرفته می‌شوند؛ `render.sh` و `status.sh` هر بایند دیگر را رد/گزارش می‌کنند.

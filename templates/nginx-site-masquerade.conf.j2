@@ -57,8 +57,6 @@ server {
     ssl_protocols       TLSv1.2 TLSv1.3;
     ssl_prefer_server_ciphers off;
     ssl_session_tickets off;
-    ssl_stapling on;              #PF-OCSP
-    ssl_stapling_verify on;       #PF-OCSP
     # Smaller TLS records than the 16k default: sizes closer to a real browser.
     ssl_buffer_size 4k;           #PF-DRS
 
@@ -133,7 +131,65 @@ server {
 }
 
 # ---------------------------------------------------------------------------
-# 3) Anything that is not the configured name.
+# 3) Panel HTTPS proxy (separate domain, same loopback port).
+#    Serves the panel UI and subscription on panel.domain with its own cert.
+#    Root path returns 444 to avoid leaking the cover site.
+# ---------------------------------------------------------------------------
+#PF-PANEL-HTTPS-BEGIN
+server {
+    listen 127.0.0.1:{{ port.masq }} ssl;
+    http2 on;
+    server_name {{ panel.domain }};
+    server_tokens off;
+
+    ssl_certificate     /etc/letsencrypt/live/{{ panel.domain }}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/{{ panel.domain }}/privkey.pem;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers off;
+    ssl_session_tickets off;
+
+    # Panel root -> 444 (no cover site leak)
+    location = / { return 444; }
+
+    # Slash contract for panel webBasePath
+    location = {{ panel.webBasePath }} {
+        return 301 {{ panel.webBasePath }}/;
+    }
+
+    location ^~ {{ panel.webBasePath }}/ {
+        proxy_pass http://{{ panel.bind }}:{{ panel.port }};
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Upgrade           $http_upgrade;
+        proxy_set_header Connection        $pf_conn_upgrade;
+        proxy_buffering off;
+        proxy_read_timeout 300s;
+    }
+
+    location = {{ panel.subPath }} {
+        return 301 {{ panel.subPath }}/;
+    }
+
+    location ^~ {{ panel.subPath }}/ {
+        proxy_pass http://{{ panel.subBind }}:{{ panel.subPort }};
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Upgrade           $http_upgrade;
+        proxy_set_header Connection        $pf_conn_upgrade;
+        proxy_buffering off;
+        proxy_read_timeout 300s;
+    }
+}
+#PF-PANEL-HTTPS-END
+
+# ---------------------------------------------------------------------------
+# 4) Anything that is not the configured name.
 #    ssl_reject_handshake refuses the TLS handshake before a certificate is
 #    chosen, so no hostname leaks and no self-signed cert is ever presented.
 #    This block MUST stay last and MUST NOT contain ssl_certificate*.

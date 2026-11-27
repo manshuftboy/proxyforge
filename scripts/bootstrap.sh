@@ -1,28 +1,91 @@
 #!/usr/bin/env bash
 # proxyforge — bootstrap.sh
-# Interactive config generation + key material. Touches nothing but config/.
-# It never edits DNS, firewall rules, NAT or the apex (@) record: it only
-# prints what you must create yourself.
+# Config generation + key material, plus the two things Certbot depends on:
+# opens the firewall ports it needs and verifies every A record first.
+# Touches config/ and (with root + ufw) the firewall. It never edits DNS, NAT
+# or the apex (@) record: a wrong record is reported, never created.
 #
 #   usage: scripts/bootstrap.sh [--force] [--keys-dir DIR]
+#          [--skip-ufw] [--skip-dns] [--ufw-only] [--dns-only]
 #   env overrides: any prompt name, e.g. DOMAIN_MAIN=example.com scripts/bootstrap.sh
+#          PANEL_DOMAIN / DOMAIN_SUB are checked for A records when set.
 set -euo pipefail
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 CFG=$ROOT/config/config.yaml
 FORCE=0
+SKIP_UFW=0
+SKIP_DNS=0
+UFW_ONLY=0
+DNS_ONLY=0
 
 while [ $# -gt 0 ]; do
   case $1 in
     --force) FORCE=1; shift ;;
     --keys-dir) KEYS_DIR_OVERRIDE=$2; shift 2 ;;
-    -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
+    --skip-ufw) SKIP_UFW=1; shift ;;
+    --skip-dns) SKIP_DNS=1; shift ;;
+    --ufw-only) UFW_ONLY=1; shift ;;
+    --dns-only) DNS_ONLY=1; shift ;;
+    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
     *) printf 'unknown argument: %s\n' "$1" >&2; exit 2 ;;
   esac
 done
 
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 note() { printf '  %s\n' "$*"; }
+
+# ------------------------------------------- firewall + DNS (pre-Certbot) ---
+# Certbot needs tcp/80 reachable and the A records must already point here.
+# Both run non-interactively so a fresh install cannot hang on the challenge
+# and a renewal cannot time out 90 days later.
+SERVER_IP=${SERVER_IP:-$(curl -fsSL --max-time 5 https://api.ipify.org 2>/dev/null || true)}
+[ -n "$SERVER_IP" ] || SERVER_IP=$(ip -4 route get 1.1.1.1 2>/dev/null | grep -oE 'src [0-9.]+' | awk '{print $2; exit}' || true)
+SSH_PORT=${SSH_PORT:-$(sshd -T 2>/dev/null | awk '/^port /{print $2; exit}' || true)}
+SSH_PORT=${SSH_PORT:-22}
+
+open_firewall() {
+  local r
+  if ! command -v ufw >/dev/null 2>&1; then
+    note "ufw absent: open tcp/$SSH_PORT, tcp/80, tcp/443, udp/443 yourself"; return 0
+  fi
+  if [ "$(id -u)" != 0 ]; then note "not root: ufw rules skipped"; return 0; fi
+  if [ -f /etc/default/ufw ] && grep -qE '^IPV6=no' /etc/default/ufw; then
+    sed -i 's/^IPV6=no/IPV6=yes/' /etc/default/ufw
+    note "ufw: IPV6=yes (same rules for v4 and v6)"
+  fi
+  for r in "$SSH_PORT/tcp" 80/tcp 443/tcp 443/udp; do
+    if ufw allow "$r" >/dev/null 2>&1; then note "ufw allow $r"; else note "ufw allow $r failed"; fi
+  done
+  if ufw --force enable >/dev/null 2>&1; then note "ufw enabled"; else note "ufw enable failed (continuing)"; fi
+}
+
+dns_targets() {  # every hostname Certbot will request
+  printf '%s\n' "$DOMAIN_PROXY"
+  if [ -n "${PANEL_DOMAIN:-}" ] && [ "$PANEL_DOMAIN" != "$DOMAIN_PROXY" ]; then printf '%s\n' "$PANEL_DOMAIN"; fi
+  if [ -n "${DOMAIN_SUB:-}" ] && [ "$DOMAIN_SUB" != "$DOMAIN_PROXY" ] && [ "$DOMAIN_SUB" != "${PANEL_DOMAIN:-}" ]; then
+    printf '%s\n' "$DOMAIN_SUB"
+  fi
+  return 0
+}
+
+check_dns() {
+  local name got bad=0
+  command -v dig >/dev/null 2>&1 || { note "dig absent: A records not checked"; return 0; }
+  [ -n "$SERVER_IP" ] || { note "public IP unknown: A records not checked"; return 0; }
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    got=$(dig +short A "$name" 2>/dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -1)
+    if [ "$got" = "$SERVER_IP" ]; then note "dns: $name -> $got ok"; continue; fi
+    printf 'error: A record for %s is "%s" but this server is "%s"\n' \
+      "$name" "${got:-<none>}" "$SERVER_IP" >&2
+    bad=$((bad+1))
+  done < <(dns_targets)
+  [ "$bad" = 0 ] || die "fix the A record(s) above (or pass --skip-dns) — nothing was written"
+}
+
+if [ "$UFW_ONLY" = 1 ]; then open_firewall; exit 0; fi
+if [ "$DNS_ONLY" = 1 ]; then check_dns; exit 0; fi
 
 command -v openssl >/dev/null 2>&1 || die "openssl is required"
 
@@ -138,6 +201,11 @@ esac
 [ "$REALITY_DEST_MODE" = selfsteal ] || [ "$REALITY_DEST_MODE" = remote ] || bad "reality.destMode must be selfsteal or remote"
 case $HYSTERIA_OBFS in none|salamander|gecko) ;; *) bad "hysteria.obfs must be none|salamander|gecko" ;; esac
 [ "$fail" = 0 ] || die "configuration rejected, nothing written"
+
+# ------------------------------------------------ firewall, then DNS ---
+# Order matters: open the ports before anyone tries an ACME challenge.
+[ "$SKIP_UFW" = 1 ] || open_firewall
+[ "$SKIP_DNS" = 1 ] || check_dns
 
 # ------------------------------------------------------------- key material --
 umask 077
@@ -280,16 +348,18 @@ public key     : $REALITY_PUB
 short id       : $REALITY_SHORTID
 panel web path : $PANEL_WEBPATH   (password: $KABS/panel.password)
 
-Nothing was changed outside config/. Do these by hand:
+Nothing was changed outside config/ (and the firewall rules listed below).
 
-  1. DNS (each is an independent A/AAAA record — the apex @ is untouched):
+  1. DNS (each is an independent A/AAAA record — the apex @ is untouched).
+     A records pointing elsewhere were reported above and aborted the run:
        $DOMAIN_PROXY        -> this server
        $DOMAIN_CDN          -> this server, or your CDN origin
      Keep any existing apex record exactly as it is.
 
-  2. Firewall: open ONLY what you need on THIS host:
-       tcp/$EDGE_LISTEN_PORT   (edge)
-       udp/$EDGE_LISTEN_PORT   (hysteria2)
+  2. Firewall: already opened non-interactively (tcp/$SSH_PORT, tcp/80,
+     tcp/443, udp/443 for v4 and v6). Re-run it alone with:
+       scripts/bootstrap.sh --ufw-only
+     Re-check DNS alone with: scripts/bootstrap.sh --dns-only
      Do not add NAT/PREROUTING rules here; port hopping is a role concern.
 
   3. Next:

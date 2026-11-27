@@ -1,103 +1,98 @@
 # proxyforge
 
-A small, auditable toolchain that turns one Linux VPS into a hardened proxy stack:
-**VLESS + REALITY + Vision** on TCP/443, **VLESS + XHTTP** behind a CDN, and
-**Hysteria 2** on UDP — with a single owner of port 443, an anti-scanner nginx
-layer, and read-only verification instead of promises.
+<div dir="rtl">
 
-Everything is plain bash plus `.j2` templates. No daemon, no database, no control
-panel of its own, no hidden state: every action is either `--check` (renders and
-asserts, writes nothing) or `--apply` (writes files, validates, reloads).
+یه 툴‌چین کوچک وِ أُدیتیبل که یه وی‌پی‌اس لینوکس رو به یه استِک پراکسیِ سخت‌شده تبدیل می‌کنه:
+**VLESS + REALITY + Vision** روی TCP/443، **VLESS + XHTTP** پشت CDN، و
+**Hysteria 2** روی UDP — همه با یه مالک واحدِ پورت ۴۴۳، لایه نِی‌جینکس ضداسکنر، و وِرِفایِ فقط‌خواندنی به‌جای قول‌ولولی.
 
-## One-line install (v2, panel edition)
+</div>
 
-On a fresh Ubuntu 22.04/24.04 VPS, as root:
+همش بش + تمپلیت‌های `.j2` هست. دِیمُن نیس، دیتابیس نیس، پنل کنترل اختصاصی نیس، حالت مخفی نیس: هر اکشن یا `--check` هست (رندر می‌کنه و چک می‌کنه، هیچی نمی‌نویسه) یا `--apply` (فایل‌ها رو می‌نویسه، ولیدیت می‌کنه، ریلود می‌کنه).
+
+---
+
+## نصب یک‌خطی (v2، ویرایش پنل)
+
+روی یه وی‌پی‌اس اوبونتو ۲۲.۰۴/۲۴.۰۴ تازه، به عنوان روت:
 
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/manshuftboy/proxyforge/main/install.sh)
 ```
 
-The installer preflights the host (Ubuntu version, free TCP/443, DNS), runs a
-short wizard, installs packages, enables BBR, sets up UFW, issues the certificate,
-generates the config, then applies the roles and prints the panel credentials
-(also saved to `/root/proxyforge-credentials.txt`, mode 600).
+انستالر پیش‌چک می‌کنه (ورژن اوبونتو، پورت ۴۴۳ آزاد، دی‌ان‌اس)، یه جادوگر کوتاه می‌گیره، پکیج‌ها رو نصب می‌کنه، BBR رو فعال می‌کنه، UFW ستاپ می‌کنه، گواهی صادر می‌کنه، کانفیگ می‌سازه، بعد رول‌هارو اعمال می‌کنه و یوزر/پسورد پنل رو چاپ می‌کنه (همین‌جا هم ذخیره میشه: `/root/proxyforge-credentials.txt`، مود ۶۰۰).
 
 ```bash
-./install.sh --dry-run     # print the plan + read-only checks, change nothing
+./install.sh --dry-run     # برنامه رو چاپ می‌کنه + چک‌های فقط‌خواندنی، چیزی تغیر نمی‌ده
 ./install.sh --help
-PANEL_ENABLED=false ./install.sh    # v1 mode: plain Xray, no 3x-ui panel
+PANEL_ENABLED=false ./install.sh    # حالت v1: Xray ساده، بدون پنل 3x-ui
 ```
 
-Manual, step-by-step installation is described below — the installer is only a
-thin wrapper around the same scripts.
+نصب دستی قدم‌به‌قدم پایین‌تر توضیح داده شده — انستالر فقط یه رپرِ نازک روی همون اسکریپت‌هاست.
 
 ---
 
-## What it does
+## چی کار می‌کنه
 
-| Layer | Role | Owns |
+<div dir="rtl">
+
+| لایه | رول | مالک |
 |---|---|---|
-| `edge` | SNI router + masquerade site + fail-closed default server | TCP/443 (the only owner) |
-| `panel` | 3x-ui behind nginx: web UI + subscription server, `externalProxy` on 443 | 127.0.0.1:2053 / 2096 |
-| `botguard` | UA/path/rate filtering, `real_ip` trust | nginx snippets only |
-| `xray` | VLESS+REALITY+Vision, VLESS+XHTTP (loopback) — **v1 mode only** | 127.0.0.1:9443 / 9444 |
-| `hysteria` | Hysteria 2 (QUIC), optional salamander/gecko obfs | UDP/443 |
-| `subscription` | Client links & bundles from config + keys — **v1 mode only** | `build/` only |
-| `verify` | Anti-disclosure probes, MTU, OCSP, clean-IP | nothing (read-only) |
+| `edge` | SNI روتِر + سایت مسكرِید + دیفالت‌سرور fail-closed | TCP/443 (تنها مالک) |
+| `panel` | 3x-ui پشت nginx: وب‌یوآی + سرور اشتراک، `externalProxy` روی 443 | 127.0.0.1:2053 / 2096 |
+| `botguard` | فیلتر UA/مسیر/رییت‌لیمیت، تراست `real_ip` | فقط اسنیپت‌های nginx |
+| `xray` | VLESS+REALITY+Vision، VLESS+XHTTP (loopback) — **فقط حالت v1** | 127.0.0.1:9443 / 9444 |
+| `hysteria` | Hysteria 2 (QUIC)، اُبفس اختیاری salamander/gecko | UDP/443 |
+| `subscription` | لینک‌های کلاینت و باندل از کانفیگ + کلیدها — **فقط حالت v1** | فقط `build/` |
+| `verify` | پروب‌های ضدافشا، MTU، OCSP، کلین‌آی‌پی | هیچی (فقط‌خواندنی) |
 
-Two modes, one edge:
+</div>
 
-- **v2 (default, `panel.enabled: true`)** — 3x-ui owns the REALITY (`:9443`) and
-  XHTTP (`:9444`) inbounds on loopback and serves its UI on `:2053` and its
-  subscription endpoint on `:2096`, both behind nginx at secret paths. The panel
-  and its subscription server never listen off `127.0.0.1`, and the panel's own
-  TLS is left empty because edge terminates TLS on 443.
-- **v1 (`panel.enabled: false`)** — `roles/xray` writes the Xray config directly
-  and `roles/subscription` builds the client links; no panel, no database.
+دو حالت، یه `edge`:
 
+<div dir="rtl">
 
-**Design invariant:** exactly one process listens on `:443`. Nginx terminates
-unknown SNI and answers `444`; the REALITY domain is routed by SNI to a loopback
-Xray inbound, and failed REALITY handshakes are forwarded to the cover site — so
-a probe sees an ordinary TLS host, never a RST. See `docs/ARCHITECTURE.md` §4.
+- **v2 (پیش‌فرض، `panel.enabled: true`)** — 3x-ui مالک اینباند REALITY (`:9443`) و XHTTP (`:9444`) روی loopback هست، و وب‌یوآی‌ش رو روی `:2053` و اندپوینت اشتراک رو روی `:2096` سرو می‌کنه، هر دو پشت nginx روی مسیرهای مخفی. پنل و سرور اشتراکش **هرگز** از `127.0.0.1` لیسن نمی‌کنن، و TLSِ خودش خالی می‌مونه چون `edge` روی ۴۴۳ TLS رو خاتمه میده.
+- **v1 (`panel.enabled: false`)** — `roles/xray` مستقیم کانفیگ Xray رو می‌نویسه و `roles/subscription` لینک‌های کلاینت رو می‌سازه؛ پنل نیس، دیتابیس نیس.
 
-**Non-goals:** it does not manage DNS, does not touch the firewall/NAT, does not
-configure a panel, and never edits another tool's config. Those steps are printed
-for you to run.
+</div>
+
+**انوریانت طراحی:** دقیقا یه پروسه روی `:443` لیسن می‌کنه. Nginx SNI ناشناس رو می‌گیره و `444` میده؛ دامنه REALITY با SNI به اینباند Xray روی loopback روت میشه، و هندشیک‌های REALITY که می‌فولندن به سایت کُور فوروارد میشن — پس پروب یه هاست TLS معمولی می‌بینه، هرگز RST نمیشه. جزئیات: [`docs/ARCHITECTURE.md` §4](docs/ARCHITECTURE.md#4-مسیر-ترافیک-روی-۴۴۳--قرارداد-صریح-بدون-تداخل).
+
+**غیرهدف‌ها:** دی‌ان‌اس مدیریت نمیشه، فایروال/NAT رو لمس نمیشه، پنل کانفیگ نمیشه، و کانفیگ ابزاری دیگه رو ادیت نمیکنه. اون مراحل برات چاپ میشه تا خودت بْزنی.
 
 ---
 
-## Requirements
+## پیش‌نیازها
 
-- Linux VPS (Ubuntu 22.04/24.04 tested), root or sudo, systemd
-- `bash` ≥ 5, `nginx`, `openssl` 3.x, `curl`, `iproute2`, `python3`
-- `xray` and `hysteria` binaries (pass `--xray-bin` / `--hysteria-bin` if they are
-  not on `PATH`); `dig` and `nc` for the optional verify checks
-- A domain you control; the REALITY domain must resolve to the VPS
-- Prepare the host first: [`docs/provisioning/os-prep.md`](docs/provisioning/os-prep.md)
+- وی‌پی‌اس لینوکس (اوبونتو ۲۲.۰۴/۲۴.۰۴ تست شده)، روت یا sudo، systemd
+- `bash` ≥ 5، `nginx`، `openssl` 3.x، `curl`، `iproute2`، `python3`
+- باینری‌های `xray` و `hysteria` (اگه تو `PATH` نیسن `--xray-bin` / `--hysteria-bin` بذار)؛ `dig` و `nc` برای چک‌های اختیاری `verify`
+- یه دامنه که کنترلش رو داری؛ دامنه REALITY باید به وی‌پی‌اس رِزولو بشه
+- اول هاست رو آماده کن: [`docs/provisioning/os-prep.md`](docs/provisioning/os-prep.md)
 
 ---
 
-## Quick start
+## استارت سریع
 
 ```bash
 git clone <repo> proxyforge && cd proxyforge
 
-# 1. generate config/config.yaml + config/keys/ interactively (nothing else touched)
+# 1. کانفیگ و کلیدها رو به صورت تعاملی بساز (چیزی تغیر نمی‌کنه)
 sudo scripts/bootstrap.sh
 
-# 2. validate config against config/schema.yaml and render into build/ (no writes outside it)
+# 2. کانفیگ رو در برابر schema.yaml ولیدیت کن و تو build/ رندر کن (خارجش چیزی نمی‌نویسه)
 scripts/render.sh --check
 scripts/render.sh --out build/edge.example.com
 
-# 3. dry-run every role — renders and asserts, writes nothing
+# 3. درای‌ران هر رول — رندر و ASSERT می‌کنه، چیزی نمی‌نویسه
 sudo roles/edge/install.sh       --check
 sudo roles/botguard/install.sh   --check
 sudo roles/xray/install.sh       --check
 sudo roles/hysteria/install.sh   --check
 sudo roles/subscription/install.sh --check
 
-# 4. apply (order matters: xray/hysteria first, edge last — it takes :443)
+# 4. اعمال (ترتیب مهمه: xray/hysteria اول، edge آخر — چون edge پورت ۴۴۳ رو می‌گیره)
 sudo roles/xray/install.sh       --apply
 sudo roles/hysteria/install.sh   --apply
 sudo roles/botguard/install.sh   --apply
@@ -105,23 +100,24 @@ sudo roles/edge/install.sh       --apply
 sudo roles/subscription/install.sh --apply
 ```
 
-`config/config.yaml`, `config/keys/` and `build/` are generated and gitignored.
-`config/config.example.yaml` documents every key; `config/schema.yaml` is the
-authority on types, required flags and regex constraints.
+`config/config.yaml`، `config/keys/` و `build/` جنریت میشن و gitignore هستن.
+`config/config.example.yaml` هر کلید رو داکیومنت می‌کنه؛ `config/schema.yaml` مرجعِ تایپ‌ها، فلگ‌های required و محدودیت‌های regex هست.
 
 ---
 
-## Role commands
+## دستورات رول‌ها
 
-All role scripts share the same shape:
+همه اسکریپت‌های رول یک‌شکل هستن:
 
 ```
 roles/<role>/install.sh [--check|--apply|--remove] [options]
 ```
 
-| Script | Options | Exit codes |
+<div dir="rtl">
+
+| اسکریپت | آپشن‌ها | کد خروج |
 |---|---|---|
-| `scripts/bootstrap.sh` | `--force`, `--keys-dir DIR`; any prompt via env (`DOMAIN_MAIN=…`) | 0 ok · 2 refused |
+| `scripts/bootstrap.sh` | `--force`, `--keys-dir DIR`؛ هر پرامپت با env (`DOMAIN_MAIN=…`) | 0 ok · 2 refused |
 | `scripts/render.sh` | `--check`, `--out DIR`, `--set key=value`, `--only NAME`, `--config`, `--schema`, `--templates` | 0 ok · 2 invalid config · 3 unresolved placeholder |
 | `roles/edge/install.sh` | `--config`, `--build`, `--force`, `--allow-missing-cert` | 0 ok · 2 config · 3 nginx rejected · 4 precondition |
 | `roles/botguard/install.sh` | `--config`, `--build` | 0 ok · 2 config · 3 nginx rejected · 4 precondition |
@@ -131,8 +127,9 @@ roles/<role>/install.sh [--check|--apply|--remove] [options]
 | `roles/subscription/install.sh` | `--config`, `--build` | 0 ok · 2 config · 3 secret missing · 4 precondition |
 | `roles/verify/check.sh` | `--probe-host`, `--host`, `--probe-port`, `--scan-ports`, `--config` | 0 all PASS · 1 any FAIL |
 
-Rendering the same config for a second subdomain on the same host, without
-collisions:
+</div>
+
+رندر همون کانفیگ برای یه ساب‌دامین دوم روی همون هاست، بدون تداخل:
 
 ```bash
 scripts/render.sh --out build/site2 \
@@ -141,74 +138,103 @@ scripts/render.sh --out build/site2 \
 
 ---
 
-## Operating it
+## آپرات کردن (Day-2)
 
 ```bash
-scripts/status.sh          # services, listeners, :443 ownership, rendered state (read-only)
-tests/sanity.sh            # repo health: syntax, files, templates, config, secrets (read-only)
+scripts/status.sh          # سرویس‌ها، لیسنرها، مالکیت ۴۴۳، وضعیت رندر (فقط‌خواندنی)
+tests/sanity.sh            # سلامت ریپو: syntax، فایل‌ها، تمپلیت‌ها، کانفیگ، سیکرت‌ها (فقط‌خواندنی)
 sudo roles/verify/check.sh --probe-host edge.example.com --scan-ports 22,80,8080
 ```
 
-`status.sh` exits `0` when the stack is fully up **or** nothing is installed, and
-`1` when it is degraded or more than one process owns `:443`.
+`status.sh` کد خروجی `0` میده وقتی استک کامل آپه **یا** اصلا نصب نشده، و `1` وقتی degradedه یا بیش از یه پروسه मालک `:443` باشه.
 
-`verify/check.sh` is the acceptance gate: clean-IP (DNSBL), route MTU, random-SNI
-probe, direct-IP certificate disclosure, OCSP stapling, and the port surface you
-pass in. It writes nothing and prints `PASS`/`WARN`/`FAIL` per check, exiting `1`
-if anything failed.
+`verify/check.sh` دروازهِ پذیرشه: کلین‌آی‌پی (DNSBL)، MTU مسیر، پروب SNI رندم، افشای گواهی مستقیم-آی‌پی، OCSP Stapling، و سطح پورت‌هایی که بهش میدی. چیزی نمی‌نویسه و برای هر چک `PASS`/`WARN`/`FAIL` می‌چاپه، اگه چیزی فِیل شد کد ۱ برمی‌گردونه.
 
-Day-2 operations (logs, updates, key rotation, troubleshooting):
+عملیات روزهای بعد (لاگ‌ها، آپدیت، روتیشن کلید، عیب‌یابی):
 [`docs/operators.md`](docs/operators.md).
 
 ---
 
-## Repository layout
+## ساختار مخزن
 
 ```
 proxyforge/
-├── install.sh                   # one-line installer (v2): preflight -> wizard -> roles
+├── install.sh                   # انستالر یک‌خطی (v2): preflight -> wizard -> roles
 ├── README.md  LICENSE  .gitignore
 ├── docs/
-│   ├── ARCHITECTURE.md          # design + the :443 traffic contract
-│   ├── RESEARCH.md              # phase-1 findings (basis for the design)
-│   ├── operators.md             # runbook: status, updates, troubleshooting
-│   └── provisioning/os-prep.md  # host prep: packages, BBR, SSH, firewall, DNS
+│   ├── ARCHITECTURE.md          # طراحی + قرارداد ترافیک ۴۴۳
+│   ├── RESEARCH.md              # یافته‌های فاز ۱ (مبنای طراحی)
+│   ├── operators.md             # ران‌بوک: status، آپدیت، عیب‌یابی
+│   └── provisioning/os-prep.md  # پیش‌تیپ هاست: پکیج‌ها، BBR، SSH، فایروال، DNS
 ├── config/
-│   ├── config.example.yaml      # every key, placeholder values only
-│   ├── schema.yaml              # types, required flags, regex constraints
-│   └── keys/                    # generated secrets (gitignored)
+│   ├── config.example.yaml      # همه کلیدها، فقط مقادیر placeholder
+│   ├── schema.yaml              # تایپ‌ها، فلگ‌های required، محدودیت‌های regex
+│   └── keys/                    # سیکرت‌های جنریت‌شده (gitignored)
 ├── scripts/
-│   ├── bootstrap.sh             # interactive config + key material
-│   ├── render.sh                # schema check + template rendering
-│   └── status.sh                # read-only stack summary
+│   ├── bootstrap.sh             # کانفیگ تعاملی + متریال کلید
+│   ├── render.sh                # چک schema + رندر تمپلیت
+│   └── status.sh                # جمع‌بندی استک فقط‌خواندنی
 ├── roles/
 │   ├── edge/install.sh  edge/site-masquerade/
 │   ├── botguard/install.sh  botguard/maps/
 │   ├── xray/install.sh
-│   ├── panel/install.sh         # 3x-ui behind edge (v2)
+│   ├── panel/install.sh         # 3x-ui پشت edge (v2)
 │   ├── hysteria/install.sh
 │   ├── subscription/install.sh
 │   └── verify/check.sh
-├── templates/                   # all .j2 templates (nginx, xray, hysteria, systemd)
-└── tests/sanity.sh              # non-destructive repo health check
+├── templates/                   # همه تمپلیت‌های .j2 (nginx، xray، hysteria، systemd)
+└── tests/sanity.sh              # چک سلامت ریپو غیرمخرب
 ```
 
 ---
 
-## Security model, honestly stated
+## مدل امنیتی، به زبان ساده
 
-- **REALITY does the authentication.** The botguard layer only raises the cost of
-  scanning: user agents are trivially spoofable. It is noise reduction, not access
-  control.
-- **Fail closed.** If `edge` is down, nothing answers on `:443` — silence is
-  preferred over leaking a certificate.
-- **Keys stay local.** `config/keys/` is generated on the host, `chmod 600`, and
-  never leaves it; subscription output never embeds another client's secret.
-- **Nothing is assumed clean.** `verify` proves non-disclosure from the outside
-  instead of trusting configuration intent.
-- Run this only on infrastructure you own or are authorised to operate, and comply
-  with the laws that apply to you.
+<div dir="rtl">
 
-## License
+- **REALITY احراز هویت می‌کنه.** لایه botguard فقط هزینه اسکن رو بالا می‌بره: یوزر‌ایجنت‌ها راحت جعل میشن. این کاهش نویزه، نه کنترل دسترسی.
+- **Fail closed.** اگه `edge`_down باشه، هیچی روی `:443` جواب نمیده — سکوت بهتره از لو دادن گواهی.
+- **کلیدها لوکال می‌مونن.** `config/keys/` روی هاست جنریت میشه، `chmod 600`، و ازش خارج نمیشه؛ خروجی subscription کلید کلاینت دیگه رو تو خوده نمی‌گذاره.
+- **هیچی تمیز فرض نمیشه.** `verify` از بیرون عدم‌افشا رو ثابت می‌کنه، به‌جای اعتماد به نیت کانفیگ.
+- فقط روی زیرساختی که مالِ خودته یا مجاز به vận영ش هستی اجراش کن، و قوانینِ مربوطه رو رعایت کن.
 
-MIT — see [LICENSE](LICENSE).
+</div>
+
+---
+
+## لیسانس
+
+MIT — ببین [LICENSE](LICENSE).
+
+---
+
+## چی нового در v3.0.0
+
+<div dir="rtl">
+
+**پنل با دامنه جداگانه (`panel.domain`)**
+الان می‌تونی برای پنل 3x-ui یه دامنه جدا ست کنی (مثلا `panel.example.com`) که کامل جدا از دامنه اصلی پروکسی (`domain.proxy` مثلا `edge.example.com`) کار می‌کنه.
+
+**گواهی SSL جداگانه با webroot**
+اگه `panel.domain` با `domain.proxy` متفاوت باشه، اسکریپت `roles/edge/install.sh` به‌جای `--expand` روی گواهی اصلی، به صورت **webroot** یه گواهی Let's Encrypt جدا برای `panel.domain` تو `/etc/letsencrypt/live/panel.example.com/` صادر می‌کنه. دو گواهی کاملاً مستقل، بدون تداخل.
+
+**مسیریابی SNI روی Nginx بدون تداخل با ۴۴۳**
+تو تمپلیت `nginx-sni-router.conf.j2` یه ردیف SNI برای `panel.domain` → `127.0.0.1:<port.masq>` اضافه شده. یعنی ترافیک HTTPS پنل مستقیم از لایه `edge` (stream) به پورتِ مسكرِید nginx میره، اصلا با REALITY تداخل نداره.
+
+**بلوک HTTPS مخصوص پنل**
+تو `nginx-site-masquerade.conf.j2` یه `server` جداگانه برای `panel.domain` ساخته میشه:
+- `listen 127.0.0.1:<port.masq> ssl; http2 on;` (هرگز `listen 443` نیست)
+- مسیر مخفی پنل (`panel.webBasePath`) به `http://127.0.0.1:<panel.port>` با هدرهای کامل WebSocket پروکسی میشه
+- ریشه `/` روی `panel.domain` جواب `444` میده (هیچ محتوایی نشون نمیده)
+
+**حالت پیش‌فرض حفظ شده**
+اگه `panel.domain` خالی باشه یا برابر `domain.proxy` باشه: **هیچ بلوک HTTPS جداگانه و هیچ ردیف SNI برای پنل ساخته نمیشه** — پنل از همون گواهی و مسیر `domain.proxy` پوشش داده میشه (همان رفتار v2).
+
+**حذف Warningهای Nginx**
+- دستور منسوخ `listen ... http2;` کلاً به `http2 on;` تبدیل شده (نیاز به nginx ≥ 1.25.1)
+- `ssl_stapling` و `ssl_stapling_verify` کامل حذف شدن از همه تمپلیت‌ها
+
+**داکیومنت‌ها آپدیت شدن**
+`docs/ARCHITECTURE.md` بخش ۳.۷ بازنویسی شده و `docs/operators.md` نکته رینو گواهی پنل اضافه شده.
+
+</div>

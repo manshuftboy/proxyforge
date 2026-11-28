@@ -253,10 +253,24 @@ else
 fi
 
 # ------------------------------------------------------- seed settings + inbounds
-python3 - "$CFG" "$DB" "$KEYS" <<'PY' || die 3 "seeding failed"
+# Generate bcrypt hash for 3x-ui login (users table stores bcrypt hash)
+panel_bcrypt_hash() {
+  local pw=$1
+  if command -v htpasswd >/dev/null 2>&1; then
+    htpasswd -bnBC 10 "" "$pw" | tr -d ':\n' | sed 's/^\$2y\$/\$2b\$/'  # Go bcrypt accepts $2b$
+  elif python3 -c 'import bcrypt' 2>/dev/null; then
+    python3 -c 'import bcrypt,sys; print(bcrypt.hashpw(sys.argv[1].encode(), bcrypt.gensalt(rounds=10)).decode())' "$pw"
+  else
+    return 1
+  fi
+}
+
+PANEL_BCRYPT=$(panel_bcrypt_hash "$PPASS") || die 3 "cannot generate bcrypt hash (need htpasswd or python3-bcrypt)"
+
+python3 - "$CFG" "$DB" "$KEYS" "$PANEL_BCRYPT" "$PUSER" <<'PY' || die 3 "seeding failed"
 import json, os, re, sqlite3, sys
 
-cfg_p, db_p, keys_d = sys.argv[1:4]
+cfg_p, db_p, keys_d, panel_bcrypt, panel_user = sys.argv[1:5]
 
 def flat(path):
     d = {}
@@ -285,15 +299,19 @@ cur = db.cursor()
 
 # 3x-ui may already own these tables; create only if absent (test-friendly).
 cur.execute("""CREATE TABLE IF NOT EXISTS settings (
-                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                 key TEXT UNIQUE, value TEXT)""")
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                key TEXT UNIQUE, value TEXT)""")
 cur.execute("""CREATE TABLE IF NOT EXISTS inbounds (
-                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                 user_id INTEGER, up INTEGER DEFAULT 0, down INTEGER DEFAULT 0,
-                 total INTEGER DEFAULT 0, remark TEXT, enable INTEGER DEFAULT 1,
-                 expiry_time INTEGER DEFAULT 0, listen TEXT, port INTEGER,
-                 protocol TEXT, settings TEXT, stream_settings TEXT,
-                 tag TEXT, sniffing TEXT)""")
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER, up INTEGER DEFAULT 0, down INTEGER DEFAULT 0,
+                total INTEGER DEFAULT 0, remark TEXT, enable INTEGER DEFAULT 1,
+                expiry_time INTEGER DEFAULT 0, listen TEXT, port INTEGER,
+                protocol TEXT, settings TEXT, stream_settings TEXT,
+                tag TEXT, sniffing TEXT)""")
+# users table: 3x-ui reads login credentials from here (bcrypt password hash)
+cur.execute("""CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT UNIQUE, password TEXT)""")
 db.commit()
 
 def cols(table):
@@ -331,11 +349,22 @@ settings = {
     "subCertFile":   "",
     "subKeyFile":    "",
     "subClashEnable": "true",
+    # NOTE: username/password in settings are IGNORED by 3x-ui login (uses users table).
+    # They are kept for backward compatibility only.
     "username":      cfg["panel.username"],
     "password":      cfg["panel.password"],
 }
 for k, v in settings.items():
     put(k, v)
+
+# Seed users table with bcrypt hash for REAL login
+cur.execute("SELECT 1 FROM users WHERE username=?", (panel_user,))
+if not cur.fetchone():
+    cur.execute("INSERT INTO users (username, password) VALUES (?,?)", (panel_user, panel_bcrypt))
+    print(f"users table: seeded user={panel_user} with bcrypt hash")
+else:
+    print(f"users table: user={panel_user} already exists, keeping existing hash")
+db.commit()
 
 icols = cols("inbounds")
 uuid = cfg["xray.uuid"]
@@ -439,6 +468,37 @@ if [ "$SKIP_INSTALL" = 0 ]; then
   sleep 1
   systemctl is-active --quiet x-ui || die 3 "x-ui is not active after start"
   say "x-ui started (loopback only)"
+
+  # --- #17: real login test against seeded credentials
+  # 3x-ui login: POST /<basePath>/login with JSON {"username":"...","password":"..."}
+  # returns 200 + {"success":true} + cookie on success
+  login_test() {
+    local base="$1" user="$2" pass="$3" port="$4"
+    local url="http://127.0.0.1:${port}${base}/login"
+    local code body
+    code=$(curl -sS -o /tmp/pf_login.json -w '%{http_code}' -X POST "$url" \
+      -H 'Content-Type: application/json' \
+      -d "{\"username\":\"$user\",\"password\":\"$pass\"}" 2>/dev/null || echo 000)
+    if [ "$code" != "200" ]; then
+      say "login test: HTTP $code (expected 200)"
+      return 1
+    fi
+    if grep -q '"success":true' /tmp/pf_login.json 2>/dev/null; then
+      say "login test: PASS (credentials verified)"
+      return 0
+    fi
+    say "login test: FAIL (body: $(cat /tmp/pf_login.json 2>/dev/null | head -c 200))"
+    return 1
+  }
+  if ! login_test "$BASEPATH" "$PUSER" "$PPASS" "$PPORT"; then
+    die 3 "panel login test failed — check bcrypt seeding or service health"
+  fi
+
+  # --- #19: verify subPort (2096) binds to 127.0.0.1 only (no 0.0.0.0 exposure)
+  if ss -Hltn "sport = :$SUBPORT" 2>/dev/null | grep -q '0.0.0.0'; then
+    die 3 "panel subPort $SUBPORT bound to 0.0.0.0 — must be 127.0.0.1 only"
+  fi
+  say "bind check: panel subPort $SUBPORT correctly bound to 127.0.0.1"
 fi
 
 say ""

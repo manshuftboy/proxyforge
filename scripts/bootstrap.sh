@@ -47,14 +47,16 @@ SSH_PORT=${SSH_PORT:-22}
 open_firewall() {
   local r
   if ! command -v ufw >/dev/null 2>&1; then
-    note "ufw absent: open tcp/$SSH_PORT, tcp/80, tcp/443, udp/443 yourself"; return 0
+    note "ufw absent: open tcp/$SSH_PORT, tcp/443, udp/443 yourself"; return 0
   fi
   if [ "$(id -u)" != 0 ]; then note "not root: ufw rules skipped"; return 0; fi
   if [ -f /etc/default/ufw ] && grep -qE '^IPV6=no' /etc/default/ufw; then
     sed -i 's/^IPV6=no/IPV6=yes/' /etc/default/ufw
     note "ufw: IPV6=yes (same rules for v4 and v6)"
   fi
-  for r in "$SSH_PORT/tcp" 80/tcp 443/tcp 443/udp; do
+  # Port 80 is managed by install.sh (for certbot standalone) and edge role (webroot ACME).
+  # bootstrap does NOT open/close port 80 to avoid conflicts.
+  for r in "$SSH_PORT/tcp" 443/tcp 443/udp; do
     if ufw allow "$r" >/dev/null 2>&1; then note "ufw allow $r"; else note "ufw allow $r failed"; fi
   done
   if ufw --force enable >/dev/null 2>&1; then note "ufw enabled"; else note "ufw enable failed (continuing)"; fi
@@ -250,8 +252,12 @@ chmod 600 "$KABS"/*
 
 REALITY_SHORTID=$(cat "$KABS/reality.shortid")
 if [ "$REALITY_DEST_MODE" = selfsteal ]; then
+  # True Self-Steal: Xray REALITY impersonates local masquerade server (nginx on 127.0.0.1:PORT_MASQ)
+  # which presents valid LE cert for domain.proxy. No external dependency, no SNI mismatch.
   REALITY_DEST="127.0.0.1:$PORT_MASQ"
 else
+  # External-Steal: Xray REALITY impersonates external domain (DOMAIN_MASQ:443)
+  # Requires owning DOMAIN_MASQ or using a domain that allows SNI reuse.
   REALITY_DEST="$DOMAIN_MASQ:443"
 fi
 XHTTP_PATH="/$(cat "$KABS/xhttp.path")"

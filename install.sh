@@ -252,14 +252,20 @@ run ufw default allow outgoing
 run ufw allow "$SSH_PORT/tcp"
 run ufw allow 443/tcp
 if [ "$HYSTERIA_ENABLED" = true ]; then run ufw allow 443/udp; fi
+# Defense in depth: panel ports (2053 HTTP, 2096 sub) bind to 127.0.0.1 but block externally
+run ufw deny 2053/tcp >/dev/null 2>&1 || true
+run ufw deny 2096/tcp >/dev/null 2>&1 || true
 run ufw --force enable
 
 # ------------------------------------------------------------------ certbot ---
 step "certificate"
+# Stop nginx (if running) before certbot --standalone to free port 80
+if systemctl is-active --quiet nginx; then run systemctl stop nginx; fi
 run ufw allow 80/tcp
 run certbot certonly --standalone --non-interactive --agree-tos \
     --email "$CERT_EMAIL" -d "$DOMAIN_PROXY"
-run ufw delete allow 80/tcp
+# Keep port 80 open for edge role webroot ACME renewal
+# run ufw delete allow 80/tcp  <-- removed; edge needs 80 for webroot renewal
 install -d -m 0755 /etc/letsencrypt/renewal-hooks/deploy
 cat > /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh <<'EOF'
 #!/bin/sh

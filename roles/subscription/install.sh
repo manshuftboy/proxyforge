@@ -124,11 +124,13 @@ reality_link = "vless://%s@%s?%s#%s" % (
     enc(m["title"] + "-reality"))
 
 # --- XHTTP-CDN on its own port (127.0.0.1-inbound, public CDN subdomain) -----
+# flow=xtls-rprx-vision is ONLY valid for type=tcp (VLESS Vision); XHTTP uses
+# its own transport and must NOT carry that flow parameter.
 x_params = {
     "security": "reality", "encryption": "none", "pbk": m["pub"],
     "headerType": "none", "fp": m["reality_fp"], "type": "xhttp",
     "mode": m["xhttp_mode"], "path": m["xhttp_path"], "serviceName": m["xhttp_path"],
-    "host": m["domain_cdn"], "sni": m["domain_cdn"], "flow": "xtls-rprx-vision",
+    "host": m["domain_cdn"], "sni": m["domain_cdn"],
     "sid": m["reality_shortid"]}
 x_addr = enc(m["domain_cdn"]) + ":" + str(m["port_xhttp"])
 x_link = "vless://%s@%s?%s#%s" % (

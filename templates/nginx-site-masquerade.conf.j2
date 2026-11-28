@@ -31,6 +31,8 @@ server {
     listen 80;
     server_name {{ domain.proxy }};
     server_tokens off;
+    port_in_redirect off;
+    absolute_redirect off;
 
     location ^~ /.well-known/acme-challenge/ {
         root /var/www/proxyforge-cover/acme;
@@ -47,10 +49,11 @@ server {
 # 2) The cover site itself (loopback only, real certificate).
 # ---------------------------------------------------------------------------
 server {
-    listen 127.0.0.1:{{ port.masq }} ssl;
-    http2 on;                     #PF-H2 (needs nginx >= 1.25.1; stripped otherwise)
+    listen 127.0.0.1:{{ port.masq }} ssl http2 default_server;
     server_name {{ domain.proxy }};
     server_tokens off;
+    port_in_redirect off;
+    absolute_redirect off;
 
     ssl_certificate     {{ tls.certFile }};
     ssl_certificate_key {{ tls.keyFile }};
@@ -69,7 +72,7 @@ server {
     error_page 404 /404.html;
 
     # Scanner noise: no page, no header, no body. Close the socket.
-    location ~ /\.(env|git|aws|ssh|svn|hg)      { return 444; }
+    location ~ /\. (env|git|aws|ssh|svn|hg)      { return 444; }
     location ~* \.(php|asp|aspx|jsp|cgi|sh)$    { return 444; }
     location ~* ^/(wp-login\.php|xmlrpc\.php|wp-admin/|admin\.php|\.well-known/pki-validation/) { return 444; }
 
@@ -105,6 +108,7 @@ server {
         proxy_set_header Connection        $pf_conn_upgrade;
         proxy_buffering off;
         proxy_read_timeout 300s;
+        proxy_redirect ~*^(https?://[^/]+)(/.*)$ $2;
     }
 
     location = {{ panel.subPath }} {
@@ -122,6 +126,7 @@ server {
         proxy_set_header Connection        $pf_conn_upgrade;
         proxy_buffering off;
         proxy_read_timeout 300s;
+        proxy_redirect ~*^(https?://[^/]+)(/.*)$ $2;
     }
     #PF-PANEL-END
 
@@ -137,10 +142,11 @@ server {
 # ---------------------------------------------------------------------------
 #PF-PANEL-HTTPS-BEGIN
 server {
-    listen 127.0.0.1:{{ port.masq }} ssl;
-    http2 on;
+    listen 127.0.0.1:{{ port.masq }} ssl http2;
     server_name {{ panel.domain }};
     server_tokens off;
+    port_in_redirect off;
+    absolute_redirect off;
 
     ssl_certificate     /etc/letsencrypt/live/{{ panel.domain }}/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/{{ panel.domain }}/privkey.pem;
@@ -167,6 +173,7 @@ server {
         proxy_set_header Connection        $pf_conn_upgrade;
         proxy_buffering off;
         proxy_read_timeout 300s;
+        proxy_redirect ~*^(https?://[^/]+)(/.*)$ $2;
     }
 
     location = {{ panel.subPath }} {
@@ -184,6 +191,7 @@ server {
         proxy_set_header Connection        $pf_conn_upgrade;
         proxy_buffering off;
         proxy_read_timeout 300s;
+        proxy_redirect ~*^(https?://[^/]+)(/.*)$ $2;
     }
 }
 #PF-PANEL-HTTPS-END
@@ -195,7 +203,7 @@ server {
 #    This block MUST stay last and MUST NOT contain ssl_certificate*.
 # ---------------------------------------------------------------------------
 server {
-    listen 127.0.0.1:{{ port.masq }} ssl default_server;
+    listen 127.0.0.1:{{ port.masq }} ssl;
     server_name _;
     ssl_reject_handshake on;
     return 444;

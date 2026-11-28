@@ -31,7 +31,7 @@ Tracking all known bugs, compatibility issues, improvements, and defects for the
 
 **Problem:** `bootstrap.sh` prompts for `PANEL_DOMAIN` but never writes `panel.domain` to `config.yaml`. The `install.sh` passes `PANEL_DOMAIN` as env var to roles, but `roles/edge/install.sh` reads `panel.domain` from config (line 172) which is empty, falling back to `domain.proxy`.
 
-**Evidence:** `config.yaml` has `panel.domain: hyspanel.sasamahora.org` (line 63) but this was likely manually added — bootstrap doesn't generate it.
+**Evidence:** `config.yaml` has `panel.domain: panel.example.com` (line 63) but this was likely manually added — bootstrap doesn't generate it.
 
 **Fix:** Add `panel.domain` prompt in `bootstrap.sh` and write to config. Ensure `install.sh` passes consistent value.
 
@@ -98,7 +98,7 @@ net.core.wmem_max = 16777216
 
 **Files:** `scripts/bootstrap.sh` (line 173-175), `scripts/render.sh` (line 111-112)
 
-**Problem:** Regex `^[a-z0-9]...` rejects uppercase. User enters `Hyspanel.sasamahora.org` → validation fails.
+**Problem:** Regex `^[a-z0-9]...` rejects uppercase. User enters `Panel.example.com` → validation fails.
 
 **Fix:** Normalize to lowercase immediately on input: `DOMAIN_PROXY=${DOMAIN_PROXY,,}` (bash 4.0+) before validation.
 
@@ -161,7 +161,7 @@ net.core.wmem_max = 16777216
 **Fix:** For nginx < 1.19.4, use fallback pattern:
 - Create a self-signed cert for `localhost`
 - Default server on loopback uses that cert + `return 444;`
-- Or upgrade nginx to 1.20+ (from nginx.org repo)
+- Or upgrade nginx to 1.20+ (from the official nginx repository)
 
 ---
 
@@ -173,7 +173,7 @@ net.core.wmem_max = 16777216
 1. ACME vhost (edge role): `server_name $DOMAIN_PROXY $PANEL_DOMAIN;`
 2. Masquerade template: `server_name {{ domain.proxy }};`
 
-**Warning:** `conflicting server name "realmadridhys1.sasamahora.org" on 0.0.0.0:80`
+**Warning:** `conflicting server name "proxy.example.com" on 0.0.0.0:80`
 
 **Fix:** Consolidate port 80 handling. Either:
 - Single server block in edge role handling ACME + redirect
@@ -240,7 +240,7 @@ net.core.wmem_max = 16777216
 
 **Files:** `templates/xray-inbound-reality.json.j2`, `scripts/bootstrap.sh` (REALITY_DEST), `roles/subscription/install.sh`, `roles/panel/install.sh`
 
-**Problem:** `bootstrap.sh` set `REALITY_DEST="127.0.0.1:$PORT_MASQ"` for `selfsteal` while the template/panel role expected an external `reality.dest`. SNI (`serverNames=[domain.proxy]`) and dest (`archlinux.org:443`) disagreed → the external server returns `unrecognized_name`, REALITY handshake fails (`context deadline exceeded`). Separately, the XHTTP subscription link wrongly carried `flow=xtls-rprx-vision` (Vision is TCP-only).
+**Problem:** `bootstrap.sh` set `REALITY_DEST="127.0.0.1:$PORT_MASQ"` for `selfsteal` while the template/panel role expected an external `reality.dest`. SNI (`serverNames=[domain.proxy]`) and dest (`example.com:443`) disagreed → the external server returns `unrecognized_name`, REALITY handshake fails (`context deadline exceeded`). Separately, the XHTTP subscription link wrongly carried `flow=xtls-rprx-vision` (Vision is TCP-only).
 
 **v4 architecture decision — True Self-Steal (option الف):**
 - nginx masquerade listens on `127.0.0.1:8443` with the **valid Let's Encrypt cert** for `domain.proxy`, TLS 1.3 + HTTP/2.

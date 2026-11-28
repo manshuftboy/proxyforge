@@ -104,7 +104,7 @@ net.core.wmem_max = 16777216
 
 ---
 
-## 8. `unknown directive "stream"` in `roles/edge/install.sh --check`
+## 8. `unknown directive "stream"` in `roles/edge/install.sh --check`  ✅ FIXED (v4 Phase 2)
 
 **File:** `roles/edge/install.sh` (lines 286-309), `/etc/nginx/nginx.conf`
 
@@ -112,7 +112,7 @@ net.core.wmem_max = 16777216
 
 **Current workaround:** Edge role appends `stream { include /etc/nginx/stream.d/*.conf; }` to nginx.conf (lines 404-416). But the `--check` temp config doesn't have this.
 
-**Fix:** In `--check`, either load the stream module explicitly or include the main nginx.conf's stream block. Better: test with full nginx.conf.
+**v4 fix (Phase 2):** The `--check` temp nginx.conf now prepends `include /etc/nginx/modules-enabled/*.conf;` (guarded by `[ -d /etc/nginx/modules-enabled ]`). On Ubuntu that directory holds `50-mod-stream.conf`, so the `stream {}` block and `http2` directive resolve and `nginx -t` passes. Verified: `nginx -t` successful on both the 1.18 (http2-in-listen) and 1.25+ (`http2 on;`) strip paths.
 
 ---
 
@@ -138,7 +138,7 @@ net.core.wmem_max = 16777216
 
 ---
 
-## 11. `http2 on;` Directive Incompatible with nginx/1.18.0 (Ubuntu 22.04)
+## 11. `http2 on;` Directive Incompatible with nginx/1.18.0 (Ubuntu 22.04)  ✅ FIXED (v4 Phase 2)
 
 **Files:** `templates/nginx-site-masquerade.conf.j2` (lines 50, 139), `roles/edge/install.sh` (lines 220-224)
 
@@ -146,11 +146,18 @@ net.core.wmem_max = 16777216
 
 **Current template:** `listen 127.0.0.1:{{ port.masq }} ssl http2 default_server;` — this is correct for nginx 1.18+.
 
-**Fix:** Verify version detection logic. nginx 1.18.0 supports `http2` in listen directive. Ensure `nginx_ge 1 18 0` check passes.
+**v4 fix (Phase 2):** Rewrote template and strip logic to be fully version-aware:
+- Template now carries **both** forms tagged: `listen ... ssl http2;   #PF-H2-OLD` and `listen ... ssl; http2 on;   #PF-H2-NEW`.
+- `roles/edge/install.sh::nginx_ge()` detects version at apply time:
+  - nginx **< 1.25.1** (Ubuntu 22.04 / 1.18.0): keeps `PF-H2-OLD` (`listen ... ssl http2;`), strips `PF-H2-NEW`.
+  - nginx **>= 1.25.1** (Ubuntu 24.04 / 1.24+): keeps `PF-H2-NEW` (`listen ... ssl; http2 on;`), strips `PF-H2-OLD`.
+  - nginx unknown (no binary): keeps portable `PF-H2-OLD` form.
+- Contract assertions in `edge/install.sh` verify the correct form for the detected version.
+- **Verified:** `nginx -t` passes on both stripped paths (tested on nginx 1.30.8 simulating 1.18 and 1.25+ strips).
 
 ---
 
-## 12. `ssl_reject_handshake on;` Directive Missing in nginx/1.18.0
+## 12. `ssl_reject_handshake on;` Directive Missing in nginx/1.18.0  ✅ FIXED (v4 Phase 2)
 
 **Files:** `templates/nginx-site-masquerade.conf.j2` (line 198), `roles/edge/install.sh` (line 242)
 
@@ -158,14 +165,16 @@ net.core.wmem_max = 16777216
 
 **Current template:** Uses `ssl_reject_handshake on;` in the catch-all server block (line 198).
 
-**Fix:** For nginx < 1.19.4, use fallback pattern:
-- Create a self-signed cert for `localhost`
-- Default server on loopback uses that cert + `return 444;`
-- Or upgrade nginx to 1.20+ (from the official nginx repository)
+**v4 fix (Phase 2):** Reject block is now version-aware and is the single `default_server` on the loopback masq port:
+- nginx **>= 1.19.4**: `ssl_reject_handshake on;` — no certificate presented, handshake refused, nothing leaks. Tagged `#PF-REJECT-NEW`.
+- nginx **< 1.19.4** (Ubuntu 22.04 / 1.18): the cover site's **real Let's Encrypt cert** (`{{ tls.certFile }}`) + `return 444;`. Tagged `#PF-REJECT-OLD`. No self-signed cert, no internal name exposed (the cover cert is for the public proxy domain, never the panel).
+- `roles/edge/install.sh` strips the wrong variant at apply time via `nginx_ge 1 19 4`.
+- Contract assertions are version-aware: for new nginx it asserts `ssl_reject_handshake on;` **and** that no `ssl_certificate` follows it; for old nginx it asserts the `listen ... ssl http2` form (cover-cert fallback).
+- **Verified:** `nginx -t` passes on both paths.
 
 ---
 
-## 13. Conflicting `server_name` on Port 80 in Nginx Config
+## 13. Conflicting `server_name` on Port 80 in Nginx Config  ✅ FIXED (v4 Phase 2)
 
 **File:** `templates/nginx-site-masquerade.conf.j2` (line 32), `roles/edge/install.sh::install_acme_vhost()` (lines 74-96)
 
@@ -175,9 +184,9 @@ net.core.wmem_max = 16777216
 
 **Warning:** `conflicting server name "proxy.example.com" on 0.0.0.0:80`
 
-**Fix:** Consolidate port 80 handling. Either:
-- Single server block in edge role handling ACME + redirect
-- Or ensure masquerade template doesn't define port 80 block (it shouldn't — it's loopback only)
+**v4 fix (Phase 2):** Removed the `:80` server block from `nginx-site-masquerade.conf.j2` entirely. Port 80 is now owned solely by `roles/edge/install.sh::install_acme_vhost()`, which writes ONE block covering ACME challenge + redirect for both `domain.proxy` and `panel.domain`. Result: exactly one `server_name` per `:80` host — the `conflicting server name` warning is gone. (The old template block used a different webroot, `/var/www/proxyforge-cover/acme`, so removing it also fixes a latent ACME-root mismatch.)
+
+**Verified:** rendered config has zero `listen 80` lines; `nginx -t` passes.
 
 ---
 
@@ -272,11 +281,14 @@ net.core.wmem_max = 16777216
 
 ## Summary by Category (v4-redesign)
 
-| Category | Issues | Phase 1 Status |
-|----------|--------|----------------|
-| **Install Flow** | 1, 3, 5, 6 | 1 ✅, 5 ✅, 3/6 → Phase 3 |
-| **Config Generation** | 2, 7, 18 | 18 ✅, 2/7 → Phase 3 |
-| **nginx Compatibility** | 8, 11, 12, 13, 16 | 16 ✅, 8/11/12/13 → Phase 2 |
+| Category | Issues | Phase 1 Status | Phase 2 Status |
+|----------|--------|----------------|----------------|
+| **Install Flow** | 1, 3, 5, 6 | 1 ✅, 5 ✅, 3/6 → Phase 3 | — |
+| **Config Generation** | 2, 7, 18 | 18 ✅, 2/7 → Phase 3 | — |
+| **nginx Compatibility** | 8, 11, 12, 13, 16 | 16 ✅, 8/11/12/13 → Phase 2 | 8 ✅, 11 ✅, 12 ✅, 13 ✅ |
+| **Xray/XHTTP** | 18, 19 | 18 ✅, 19 ✅ | XHTTP path: see notes |
+| **Security/Verify** | 4, 10, 14, 15 | 4/10 → Phase 3, 14/15 → Phase 4 | — |
+| **Hysteria/Botguard** | 9, 10 | → Phase 3 | — |
 | **Hysteria 2** | 9 | → Phase 3 |
 | **Botguard/Verify** | 10, 14, 15 | → Phase 4 |
 | **Panel (3x-ui)** | 17, 19 | 17 ✅, 19 ✅ |

@@ -331,11 +331,23 @@ roles/edge/install.sh: line 276: DOMAIN_CDN: unbound variable
 
 ---
 
+## 22. Relative `load_module` Paths in `/etc/nginx/modules-enabled/*.conf` Break `roles/edge/install.sh --check`  ✅ FIXED (v4 Phase 4 hotfix)
+
+**File:** `roles/edge/install.sh`
+
+**Problem:** In `--check` mode, the script includes `/etc/nginx/modules-enabled/*.conf` to load dynamic modules (stream, http2) into the temporary nginx config for `nginx -t`. Ubuntu's module configs use relative paths like `load_module modules/ngx_stream_module.so;` which resolve relative to nginx's prefix (`/etc/nginx`). When the temp config runs from a different directory (`/tmp/xyz/`), these relative paths fail with `cannot open "/tmp/xyz/modules/ngx_stream_module.so"`.
+
+**Fix:** In `--check` mode, read the module configs and rewrite relative `load_module modules/...` paths to absolute `/usr/lib/nginx/modules/...` paths using awk before including them in the temp nginx.conf. Non-load_module lines pass through unchanged.
+
+**v4 fix (Phase 4 hotfix):** Added awk transformation in the `--check` block (lines 354-359). `roles/edge/install.sh --check` now passes even when module configs use relative paths.
+
+---
+
 ## Summary by Category (v4-redesign)
 
 | Category | Issues | Phase 1 | Phase 2 | Phase 3 | Phase 4 |
 |----------|--------|---------|---------|---------|---------|
-| **Install Flow** | 1, 3, 5, 6, 20, 21 | 1 ✅, 5 ✅ | — | 3 ✅, 6 ✅ | 20 ✅, 21 ✅ |
+| **Install Flow** | 1, 3, 5, 6, 20, 21, 22 | 1 ✅, 5 ✅ | — | 3 ✅, 6 ✅ | 20 ✅, 21 ✅, 22 ✅ |
 | **Config Generation** | 2, 7, 18 | 18 ✅ | — | 2 ✅, 7 ✅ | — |
 | **nginx Compatibility** | 8, 11, 12, 13, 16 | 16 ✅ | 8 ✅, 11 ✅, 12 ✅, 13 ✅ | — | — |
 | **Xray/XHTTP** | 18, 19 | 18 ✅, 19 ✅ | XHTTP architecture added | — | — |

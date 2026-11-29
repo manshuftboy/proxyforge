@@ -353,8 +353,13 @@ if [ "$ACTION" = check ]; then
     mkdir -p "$tmp/logs"
     # Load dynamic modules so 'stream {}' and 'http2' are available in the temp
     # config (nginx -t -c). Ubuntu stores them in /etc/nginx/modules-enabled/.
+    # Relative load_module paths (e.g. 'load_module modules/ngx_stream_module.so;')
+    # break in the temp dir — convert to absolute /usr/lib/nginx/modules/...
     mods=""
-    [ -d /etc/nginx/modules-enabled ] && mods="include /etc/nginx/modules-enabled/*.conf;"
+    if [ -d /etc/nginx/modules-enabled ]; then
+      # shellcheck disable=SC2016
+      mods=$(awk '/^load_module/ {sub(/load_module modules\//,"load_module /usr/lib/nginx/modules/"); print} !/^load_module/ {print}' /etc/nginx/modules-enabled/*.conf 2>/dev/null || true)
+    fi
     cat > "$tmp/nginx.conf" <<EOF
 $mods
 worker_processes 1;

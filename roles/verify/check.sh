@@ -103,7 +103,9 @@ tls_brief() { # host port [sni]  -> openssl -brief output (empty on hard failure
 }
 
 # ------------------------------------------------------------------ anti-disclosure: random SNI
-# Server must look like an ordinary host to a stranger's SNI: real handshake, never RST/timeout.
+# MODERN anti-DPI (nginx >= 1.19.4 ssl_reject_handshake):
+# Unknown SNI should get NO handshake (TCP RST without TLS alert).
+# This is the desired behavior: no cert, no alert, no hostname disclosure.
 if [ -z "$PROBE_HOST" ]; then
   warn "anti-disclosure: probe host unknown (domain.proxy missing) — skipped"
 else
@@ -111,10 +113,15 @@ else
   out=$(tls_brief "$HOST_CONNECT" "$PROBE_PORT" "$rnd_sni")
   case "$out" in
     *"CONNECTION ESTABLISHED"*)
+      # Old behavior: full handshake with cert = fingerprintable
       subj=$(printf '%s\n' "$out" | grep -m1 'Peer certificate' || true)
-      ok "random-SNI probe ($rnd_sni) handshake normal (${subj:-cert presented})" ;;
-    *"unrecognized_name"*|*"handshake failure"*|*"Connection refused"*|*"Connection reset"*|*"tlsv1 alert"*|*"sslv3 alert"*)
-      bad "random-SNI probe rejected — server is fingerprintable by SNI (anti-disclosure FAIL)" ;;
+      warn "random-SNI probe ($rnd_sni) completed handshake (cert presented) — fingerprintable" ;;
+    *"unrecognized_name"*|*"handshake failure"*|*"Connection refused"*|*"tlsv1 alert"*|*"sslv3 alert"*)
+      # Explicit TLS alert = fingerprintable (old behavior)
+      bad "random-SNI probe rejected with TLS alert — fingerprintable by SNI (anti-disclosure FAIL)" ;;
+    *"Connection reset"*|*"write:errno=104"*|*"Connection reset by peer"*)
+      # ssl_reject_handshake: TCP RST without TLS alert = GOOD (no disclosure)
+      ok "random-SNI probe connection reset (ssl_reject_handshake) — no cert/hostname disclosure" ;;
     "")
       bad "random-SNI probe: timeout / silence — indistinguishable from a blocked port" ;;
     *)
@@ -133,8 +140,8 @@ case "$out" in
     else
       ok "direct-IP handshake presented a non-proxy cert (${peer:-no subject}) — no disclosure"
     fi ;;
-  *"unrecognized_name"*|*"handshake failure"*|*"Connection refused"*|*"Connection reset"*|*"tlsv1 alert"*|*"no peer certificate"*)
-    ok "direct-IP handshake rejected (unrecognized_name/refusal) — no cert disclosure" ;;
+  *"unrecognized_name"*|*"handshake failure"*|*"Connection refused"*|*"Connection reset"*|*"write:errno=104"*|*"Connection reset by peer"*|*"no peer certificate"*)
+    ok "direct-IP handshake rejected (unrecognized_name/refusal/ssl_reject_handshake) — no cert disclosure" ;;
   "")
     warn "direct-IP probe: timeout — inconclusive" ;;
   *)
@@ -204,5 +211,3 @@ if [ "$FAIL" -gt 0 ]; then
 fi
 [ "$WARN" -gt 0 ] && printf 'RESULT: PASS (with %d warning(s))\n' "$WARN" || printf 'RESULT: PASS\n'
 exit 0
-
-

@@ -34,6 +34,7 @@ done
 
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 note() { printf '  %s\n' "$*"; }
+warn() { printf '  warn: %s\n' "$*" >&2; }
 
 # ------------------------------------------- firewall + DNS (pre-Certbot) ---
 # Certbot needs tcp/80 reachable and the A records must already point here.
@@ -62,12 +63,13 @@ open_firewall() {
   if ufw --force enable >/dev/null 2>&1; then note "ufw enabled"; else note "ufw enable failed (continuing)"; fi
 }
 
-dns_targets() {  # every hostname Certbot will request
+dns_targets() {  # every hostname Certbot will request (certbot targets only)
   printf '%s\n' "$DOMAIN_PROXY"
   if [ -n "${PANEL_DOMAIN:-}" ] && [ "$PANEL_DOMAIN" != "$DOMAIN_PROXY" ]; then printf '%s\n' "$PANEL_DOMAIN"; fi
   if [ -n "${DOMAIN_SUB:-}" ] && [ "$DOMAIN_SUB" != "$DOMAIN_PROXY" ] && [ "$DOMAIN_SUB" != "${PANEL_DOMAIN:-}" ]; then
     printf '%s\n' "$DOMAIN_SUB"
   fi
+  # domain.cdn is NOT a certbot target (Origin-terminated TLS, cert issued by edge role)
   return 0
 }
 
@@ -84,6 +86,16 @@ check_dns() {
     bad=$((bad+1))
   done < <(dns_targets)
   [ "$bad" = 0 ] || die "fix the A record(s) above (or pass --skip-dns) — nothing was written"
+
+  # domain.cdn — if set, warn if behind CDN (non-server IP); don't fail
+  if [ -n "${DOMAIN_CDN:-}" ]; then
+    got=$(dig +short A "$DOMAIN_CDN" 2>/dev/null | head -1 || true)
+    if [ -n "$got" ] && [ "$got" != "$SERVER_IP" ]; then
+      warn "domain.cdn ($DOMAIN_CDN) -> '$got' differs from server IP ($SERVER_IP); likely behind CDN. XHTTP will use Origin-terminated TLS with a cert issued for this name."
+    else
+      note "dns: $DOMAIN_CDN -> ${got:-$SERVER_IP} ok"
+    fi
+  fi
 }
 
 if [ "$UFW_ONLY" = 1 ]; then open_firewall; exit 0; fi
@@ -108,6 +120,11 @@ ask() {
   fi
   IFS= read -r ans || true
   printf -v "$name" '%s' "${ans:-$def}"
+  # auto-lowercase any domain variable to avoid regex rejection
+  case $name in *DOMAIN*|*domain*)
+    printf -v "$name" '%s' "${!name,,}"
+    ;;
+  esac
 }
 
 ask_bool() {
@@ -126,9 +143,10 @@ printf 'All values are yours to choose; defaults below are placeholders only.\n\
 
 printf -- '-- DNS / identity --\n'
 ask DOMAIN_MAIN      'Base domain (apex @ is not used)' example.com
-ask DOMAIN_PROXY     'REALITY subdomain'                "edge.$DOMAIN_MAIN"
-ask DOMAIN_CDN       'CDN bridge subdomain (own domain)' 'cdn.example.net'
-ask DOMAIN_MASQ      'Masquerade site (TLS1.3+H2, same ASN preferred)' 'cover.example.org'
+ask DOMAIN_PROXY     'REALITY subdomain (domain.proxy)'   "edge.$DOMAIN_MAIN"
+ask DOMAIN_PANEL     'Panel subdomain (panel.domain)'     "panel.$DOMAIN_MAIN"
+ask DOMAIN_CDN       'CDN/XHTTP subdomain (optional, domain.cdn)' "cdn.$DOMAIN_MAIN"
+ask DOMAIN_SUB       'Subscription subdomain (optional, domain.sub)' ""
 ask EDGE_ACME_EMAIL  'ACME contact email'               "admin@$DOMAIN_MAIN"
 
 printf -- '\n-- ports --\n'
@@ -146,7 +164,7 @@ ask HYSTERIA_OBFS     'obfs (none/salamander/gecko)'    'salamander'
 ask_bool HYSTERIA_HOP 'enable UDP port hopping'         false
 ask HYSTERIA_PORT     'UDP listen port'                 '443'
 ask HYSTERIA_SNIGUARD 'sniGuard (disable/dns-san/strict)' 'disable'
-ask HYSTERIA_MASQ     'masquerade URL'                  "https://$DOMAIN_MASQ/"
+ask HYSTERIA_MASQ     'masquerade URL'                  "https://$DOMAIN_PROXY/"
 
 printf -- '\n-- botguard --\n'
 ask BOTGUARD_RATE     'rate limit'                      '10r/s'
@@ -173,14 +191,22 @@ fail=0
 bad() { printf 'error: %s\n' "$*" >&2; fail=1; }
 
 dn_re='^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
-for v in DOMAIN_MAIN DOMAIN_PROXY DOMAIN_CDN DOMAIN_MASQ; do
+for v in DOMAIN_MAIN DOMAIN_PROXY DOMAIN_PANEL; do
   [[ ${!v} =~ $dn_re ]] || bad "$v is not a valid lowercase domain: ${!v}"
 done
+# domain.cdn is optional: empty disables the XHTTP/CDN bridge cleanly.
+if [ -n "$DOMAIN_CDN" ]; then
+  [[ $DOMAIN_CDN =~ $dn_re ]] || bad "DOMAIN_CDN is not a valid lowercase domain: $DOMAIN_CDN"
+fi
+# domain.sub is optional
+if [ -n "$DOMAIN_SUB" ]; then
+  [[ $DOMAIN_SUB =~ $dn_re ]] || bad "DOMAIN_SUB is not a valid lowercase domain: $DOMAIN_SUB"
+fi
 if [ "$DOMAIN_PROXY" = "$DOMAIN_MAIN" ]; then
   bad "domain.proxy must be a subdomain, not the apex (avoid @ clash)"
 fi
-if [ "$DOMAIN_CDN" = "$DOMAIN_MAIN" ] || [ "$DOMAIN_CDN" = "$DOMAIN_PROXY" ]; then
-  bad "domain.cdn must be distinct from main/proxy"
+if [ -n "$DOMAIN_CDN" ] && { [ "$DOMAIN_CDN" = "$DOMAIN_MAIN" ] || [ "$DOMAIN_CDN" = "$DOMAIN_PROXY" ] || [ "$DOMAIN_CDN" = "$DOMAIN_PANEL" ]; }; then
+  bad "domain.cdn must be distinct from main/proxy/panel"
 fi
 if [ "$PORT_REALITY" = "$PORT_MASQ" ]; then bad "port.reality and port.masq collide"; fi
 if [ "$PORT_XHTTP" = "$PORT_REALITY" ]; then bad "port.xhttp and port.reality collide"; fi
@@ -258,9 +284,22 @@ if [ "$REALITY_DEST_MODE" = selfsteal ]; then
 else
   # External-Steal: Xray REALITY impersonates external domain (DOMAIN_MASQ:443)
   # Requires owning DOMAIN_MASQ or using a domain that allows SNI reuse.
-  REALITY_DEST="$DOMAIN_MASQ:443"
+  REALITY_DEST="$DOMAIN_PROXY:443"
 fi
 XHTTP_PATH="/$(cat "$KABS/xhttp.path")"
+
+# XHTTP Origin-terminated TLS cert paths. Empty domain.cdn => XHTTP disabled:
+# the schema requires non-empty paths, so fall back to a harmless placeholder
+# that is never rendered (the template is dropped when domain.cdn is empty).
+if [ -n "$DOMAIN_CDN" ]; then
+  XHTTP_CERT="/etc/letsencrypt/live/$DOMAIN_CDN/fullchain.pem"
+  XHTTP_KEY="/etc/letsencrypt/live/$DOMAIN_CDN/privkey.pem"
+else
+  XHTTP_CERT="/etc/letsencrypt/live/$DOMAIN_PROXY/fullchain.pem"
+  XHTTP_KEY="/etc/letsencrypt/live/$DOMAIN_PROXY/privkey.pem"
+fi
+# panel.domain: empty means "same as domain.proxy"
+PANEL_DOMAIN=${PANEL_DOMAIN:-$DOMAIN_PROXY}
 
 XRAY_UUID=$(cat /proc/sys/kernel/random/uuid)
 
@@ -274,8 +313,9 @@ cat > "$tmpc" <<EOF
 
 domain.main: $DOMAIN_MAIN
 domain.proxy: $DOMAIN_PROXY
+domain.panel: $PANEL_DOMAIN
 domain.cdn: $DOMAIN_CDN
-domain.masquerade: $DOMAIN_MASQ
+domain.sub: $DOMAIN_SUB
 
 edge.listenPort: $EDGE_LISTEN_PORT
 edge.acmeEmail: $EDGE_ACME_EMAIL
@@ -292,6 +332,8 @@ reality.minClientVer: 26.3.27
 
 xhttp.path: $XHTTP_PATH
 xhttp.mode: packet-up
+xhttp.certFile: $XHTTP_CERT
+xhttp.keyFile: $XHTTP_KEY
 
 hysteria.obfs: $HYSTERIA_OBFS
 hysteria.portHopping: $HYSTERIA_HOP
@@ -322,6 +364,7 @@ subscription.clients: $SUB_CLIENTS
 subscription.auth: $SUB_AUTH
 
 panel.enabled: $PANEL_ENABLED
+panel.domain: $PANEL_DOMAIN
 panel.bind: 127.0.0.1
 panel.port: $PANEL_PORT
 panel.webBasePath: $PANEL_WEBPATH

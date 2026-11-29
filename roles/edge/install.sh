@@ -52,9 +52,16 @@ err() { printf 'error: %s\n' "$*" >&2; }
 die() { local rc=$1; shift; err "$*"; exit "$rc"; }
 
 # ------------------------------------------------------------- cert plumbing ---
-acme_names() {  # every hostname the certificate must cover
+acme_names() {  # every hostname the certificate must cover (primary cert)
   printf '%s\n' "$DOMAIN_PROXY"
   [ "$PANEL_DOMAIN" = "$DOMAIN_PROXY" ] || printf '%s\n' "$PANEL_DOMAIN"
+  # domain.cdn is issued separately (see issue_cdn_cert)
+}
+
+cdn_cert_names() {  # hostnames for domain.cdn cert (only when set)
+  if [ -n "$DOMAIN_CDN" ]; then
+    printf '%s\n' "$DOMAIN_CDN"
+  fi
 }
 
 panel_cert_names() {  # hostnames for panel.domain cert (only when different)
@@ -124,6 +131,27 @@ issue_panel_cert() {  # separate cert for panel.domain when different
     || die 3 "certbot failed for panel domain — see /var/log/letsencrypt/letsencrypt.log"
   [ -r "$pcert" ] && [ -r "$pkey" ] || die 3 "certbot succeeded but panel cert is unreadable"
   say "panel certificate ready: $pcert"
+}
+
+issue_cdn_cert() {  # cert for domain.cdn (Origin-terminated TLS for XHTTP)
+  # A CDN-proxied name cannot answer http-01 on this host, so failure here is a
+  # warning, not a hard error: XHTTP is then disabled at the Xray role instead.
+  [ -n "$DOMAIN_CDN" ] || return 0
+  command -v certbot >/dev/null 2>&1 || { err "certbot missing — skipping CDN cert"; return 0; }
+  [ -n "$ACME_EMAIL" ] || { err "edge.acmeEmail empty — skipping CDN cert"; return 0; }
+  local d args="" ccert ckey
+  ccert="/etc/letsencrypt/live/$DOMAIN_CDN/fullchain.pem"
+  ckey="/etc/letsencrypt/live/$DOMAIN_CDN/privkey.pem"
+  while IFS= read -r d; do args="$args -d $d"; done < <(cdn_cert_names)
+  say "issuing CDN certificate (webroot $WEBROOT):$args"
+  # shellcheck disable=SC2086
+  if certbot certonly --webroot -w "$WEBROOT" $args --non-interactive \
+      --agree-tos -m "$ACME_EMAIL" --deploy-hook "$DEPLOY_HOOK"; then
+    say "CDN certificate ready: $ccert"
+  else
+    err "warning: CDN cert issuance failed for $DOMAIN_CDN (behind a CDN? use DNS-01)."
+    err "warning: XHTTP will be disabled until a valid cert exists at $ccert"
+  fi
 }
 
 use_webroot_for_renewal() {  # $1 = cert name; converts a standalone renewal to webroot
@@ -243,6 +271,11 @@ need_re "$STREAM_CONF" "^[[:space:]]*$DM[[:space:]]+127[.]0[.]0[.]1:$PORT_REALIT
 if [ "$PANEL_DOMAIN" != "$DOMAIN_PROXY" ]; then
   PM=${PANEL_DOMAIN//./[.]}
   need_re "$STREAM_CONF" "^[[:space:]]*$PM[[:space:]]+127[.]0[.]0[.]1:$PORT_MASQ;"
+fi
+# domain.cdn SNI route to XHTTP port (only when set)
+if [ -n "$DOMAIN_CDN" ]; then
+  CD=${DOMAIN_CDN//./[.]}
+  need_re "$STREAM_CONF" "^[[:space:]]*$CD[[:space:]]+127[.]0[.]0[.]1:$PORT_XHTTP;"
 fi
 
 # HTTP contract (version-aware)
@@ -431,6 +464,9 @@ if [ "$PANEL_DOMAIN" != "$DOMAIN_PROXY" ]; then
   fi
   use_webroot_for_renewal_panel "$PANEL_DOMAIN"
 fi
+
+# Origin-terminated TLS cert for domain.cdn (XHTTP) — warn on failure
+issue_cdn_cert
 
 { printf '%s\n' "$MARKER"; cat "$STREAM_CONF"; } > "$STREAM_DIR/proxyforge-edge.conf"
 { printf '%s\n' "$MARKER"; cat "$HTTP_CONF"; }   > "$CONF_DIR/proxyforge-site.conf"

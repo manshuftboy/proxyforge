@@ -8,11 +8,13 @@
 domain.main: example.com
 # Subdomain used by VLESS+REALITY. Must differ from domain.main (no @ clash).
 domain.proxy: edge.example.com
-# Separate subdomain for the CDN bridge. Must differ from domain.proxy.
-domain.cdn: cdn.example.net
-# Site the server impersonates when it is probed or when realm = selfsteal.
-# Pick TLS1.3 + HTTP/2, high traffic, same ASN as your VPS if possible.
-domain.masquerade: cover.example.org
+# Optional separate subdomain for the 3x-ui panel HTTPS vhost; empty = same as domain.proxy.
+domain.panel: panel.example.com
+# Separate subdomain for the CDN bridge / XHTTP (Origin-terminated TLS).
+# Optional: empty disables XHTTP entirely.
+domain.cdn: cdn.example.com
+# Optional subscription subdomain; defaults to domain.panel.
+domain.sub: ""
 
 # --- edge (sole owner of :443) ---------------------------------------------
 edge.listenPort: 443
@@ -37,6 +39,10 @@ reality.minClientVer: 26.3.27
 # MUST be random and unique. bootstrap.sh generates one; never ship a default.
 xhttp.path: /change-me-8f3a1c
 xhttp.mode: packet-up
+# Origin-terminated TLS: cert for domain.cdn, issued by edge role.
+# When domain.cdn is empty (XHTTP disabled) these are left empty.
+xhttp.certFile: /etc/letsencrypt/live/cdn.example.com/fullchain.pem
+xhttp.keyFile: /etc/letsencrypt/live/cdn.example.com/privkey.pem
 
 # --- hysteria2 (UDP 443) ---------------------------------------------------
 hysteria.obfs: salamander
@@ -44,7 +50,7 @@ hysteria.portHopping: false
 # obfs makes the server silent without the password: masquerade is TCP-only here.
 hysteria.listenPort: 443
 hysteria.sniGuard: disable
-hysteria.masqueradeUrl: https://cover.example.org/
+hysteria.masqueradeUrl: https://edge.example.com/
 hysteria.binPath: /usr/local/bin/hysteria
 hysteria.configPath: /etc/hysteria/proxyforge.yaml
 

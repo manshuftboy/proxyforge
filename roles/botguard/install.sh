@@ -37,6 +37,7 @@ done
 
 say() { printf '%s\n' "$*"; }
 err() { printf 'error: %s\n' "$*" >&2; }
+warn() { printf 'warning: %s\n' "$*" >&2; }
 die() { local rc=$1; shift; err "$*"; exit "$rc"; }
 
 [ -f "$CFG" ] || die 4 "missing $CFG (run scripts/bootstrap.sh first)"
@@ -236,8 +237,11 @@ fi
 [ "$(id -u)" = 0 ] || die 4 "--apply needs root"
 [ "$have_nginx" = 1 ] || die 4 "nginx is not installed (apt-get install nginx)"
 
+# issue #10: if the edge role has not been applied yet there is no :443
+# listener, so botguard has nothing to protect — warn instead of failing, the
+# install can still proceed and the rules become live once edge is applied.
 if [ ! -f /etc/nginx/conf.d/proxyforge-site.conf ]; then
-  say "note: roles/edge is not applied yet; install edge first for these rules to take effect"
+  warn "roles/edge is not applied yet: no :$EDGE_PORT listener exists, so botguard's rules are not live yet. Apply roles/edge/install.sh --apply (then re-run this role) for them to take effect."
 fi
 
 install -d -m 0755 "$SRV_DIR" /etc/nginx/conf.d

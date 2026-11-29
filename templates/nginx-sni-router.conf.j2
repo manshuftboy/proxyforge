@@ -1,10 +1,11 @@
 # proxyforge — edge SNI router (nginx *stream* context).
 # Rendered from config/config.yaml by scripts/render.sh. Do not edit by hand.
 #
-# This file is the ONLY owner of the public TCP port. There are exactly two
+# This file is the ONLY owner of the public TCP port. There are exactly three
 # destinations and one decision input (the SNI from the ClientHello):
 #
 #   SNI == {{ domain.proxy }}  -> Xray REALITY on loopback
+#   SNI == {{ domain.cdn }}    -> Xray XHTTP on loopback (Origin-terminated TLS)
 #   anything else / no SNI     -> masquerade backend on loopback (fail-closed)
 #
 # Nothing here decrypts, terminates or inspects TLS: ssl_preread only reads the
@@ -17,6 +18,9 @@ map $ssl_preread_server_name $pf_edge_upstream {
     #PF-PANEL-SNI-BEGIN
     {{ panel.domain }}    127.0.0.1:{{ port.masq }};
     #PF-PANEL-SNI-END
+    #PF-CDN-SNI-BEGIN
+    {{ domain.cdn }}      127.0.0.1:{{ port.xhttp }};
+    #PF-CDN-SNI-END
 }
 
 server {

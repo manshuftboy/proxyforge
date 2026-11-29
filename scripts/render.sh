@@ -187,8 +187,13 @@ if panel_on and not cfg.get("panel.domain"):
 panel_https_on = panel_on and cfg["panel.domain"] != cfg["domain.proxy"]
 # panel SNI route only needed when panel.domain differs from domain.proxy
 panel_sni_on = panel_on and cfg["panel.domain"] != cfg["domain.proxy"]
+# cdn bridge: only when domain.cdn is non-empty
+cdn_on = bool(cfg.get("domain.cdn"))
 written = 0
 for src in files:
+    # skip CDN-specific template entirely when XHTTP is disabled
+    if not cdn_on and "xray-inbound-xhttp-cdn" in src.name:
+        continue
     text = src.read_text(encoding="utf-8")
     def sub(m):
         key = m.group(1)
@@ -208,6 +213,9 @@ for src in files:
     elif not panel_https_on:
         body = strip_block(body, "#PF-PANEL-HTTPS-BEGIN", "#PF-PANEL-HTTPS-END")
         body = strip_block(body, "#PF-PANEL-SNI-BEGIN", "#PF-PANEL-SNI-END")
+    if not cdn_on:
+        # no CDN subdomain: drop its SNI route so the map stays valid
+        body = strip_block(body, "#PF-CDN-SNI-BEGIN", "#PF-CDN-SNI-END")
     dst = pathlib.Path(out_p) / src.relative_to(tpl_p).with_suffix("")
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_text(body, encoding="utf-8")

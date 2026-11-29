@@ -405,20 +405,32 @@ def inbound_specs():
         specs.append(("proxyforge-reality", int(cfg["port.reality"]),
                       "vless", settings_json, stream, "proxyforge-reality"))
     if cfg.get("panel.inboundXhttp") == "true":
-        settings_json = {
-            "clients": [{"id": uuid, "email": f"{email_base}-xhttp"}],
-            "decryption": "none",
-        }
-        stream = {
-            "network": "xhttp",
-            "security": "none",
-            "externalProxy": [{"forceTls": "tls", "dest": domain,
-                               "port": 443, "remark": ""}],
-            "xhttpSettings": {"path": cfg["xhttp.path"],
-                              "mode": cfg["xhttp.mode"], "host": ""},
-        }
-        specs.append(("proxyforge-xhttp", int(cfg["port.xhttp"]),
-                      "vless", settings_json, stream, "proxyforge-xhttp"))
+        cdn = cfg.get("domain.cdn", "")
+        if not cdn:
+            # no domain.cdn: nothing to seed, XHTTP not part of this install
+            pass
+        else:
+            settings_json = {
+                "clients": [{"id": uuid, "email": f"{email_base}-xhttp"}],
+                "decryption": "none",
+            }
+            stream = {
+                "network": "xhttp",
+                "security": "tls",
+                "externalProxy": [{"forceTls": "tls", "dest": cdn,
+                                   "port": 443, "remark": ""}],
+                "tlsSettings": {
+                    "serverName": cdn,
+                    "certificates": [
+                        {"certificateFile": cfg.get("xhttp.certFile", ""),
+                         "keyFile": cfg.get("xhttp.keyFile", "")}
+                    ],
+                },
+                "xhttpSettings": {"path": cfg["xhttp.path"],
+                                  "mode": cfg["xhttp.mode"], "host": cdn},
+            }
+            specs.append(("proxyforge-xhttp", int(cfg["port.xhttp"]),
+                          "vless", settings_json, stream, "proxyforge-xhttp"))
     return specs
 
 created, kept = [], []

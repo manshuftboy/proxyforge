@@ -208,7 +208,27 @@ fi
 
 # ---------------------------------------------------------------------- apply
 [ "$(id -u)" = 0 ] || die 4 "--apply needs root"
-[ -n "$HY_BIN" ] && [ -x "$HY_BIN" ] || die 4 "no hysteria binary at '$HY_BIN'. Install Hysteria 2 (public release) or pass --hysteria-bin PATH"
+# auto-install the binary when missing (issue #9): use the value from
+# hysteria.binPath if it points somewhere writable, else /usr/local/bin
+if [ -z "$HY_BIN" ] || [ ! -x "$HY_BIN" ]; then
+  say "hysteria binary not found; downloading the latest release..."
+  arch=$(uname -m); case $arch in x86_64|amd64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; *) die 4 "unsupported architecture: $arch" ;; esac
+  rel=$(curl -fsSL --max-time 15 https://api.github.com/repos/apernet/hysteria/releases/latest 2>/dev/null | grep -m1 '"tag_name"' | cut -d'"' -f4 || true)
+  [ -n "$rel" ] || die 4 "could not resolve the latest hysteria release tag (network?)"
+  tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+  curl -fsSL --max-time 120 -o "$tmp/hy.gz" \
+    "https://github.com/apernet/hysteria/releases/download/$rel/hysteria-linux-$arch" || die 3 "download failed"
+  if [ -z "$HY_BIN" ]; then
+    case "$BIN_CFG" in
+      /usr/local/*|/opt/*) HY_BIN=$BIN_CFG ;;
+      *) HY_BIN=/usr/local/bin/hysteria ;;
+    esac
+  fi
+  install -d -m 0755 "$(dirname "$HY_BIN")"
+  install -m 0755 "$tmp/hy.gz" "$HY_BIN"
+  say "installed hysteria -> $HY_BIN ($rel)"
+fi
+[ -x "$HY_BIN" ] || die 4 "no executable hysteria at '$HY_BIN'"
 case "$HY_BIN" in
   /tmp/*|/var/tmp/*) die 4 "hysteria.binPath is under /tmp but the unit uses PrivateTmp=true, which hides /tmp from the service. Use /usr/local/bin." ;;
 esac

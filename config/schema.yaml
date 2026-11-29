@@ -7,8 +7,9 @@
 # --- identity / DNS ---------------------------------------------------------
 domain.main: string required ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$
 domain.proxy: string required ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$
-domain.cdn: string required ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$
-domain.masquerade: string required ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$
+domain.panel: string optional ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$
+domain.cdn: string optional ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$
+domain.sub: string optional ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$
 
 # --- edge -------------------------------------------------------------------
 edge.listenPort: int required ^[0-9]{2,5}$
@@ -29,6 +30,11 @@ reality.minClientVer: string required ^[0-9]+\.[0-9]+\.[0-9]+$
 # --- xhttp ------------------------------------------------------------------
 xhttp.path: string required ^/[A-Za-z0-9._~/-]{4,64}$
 xhttp.mode: enum:packet-up,stream-up,stream-one required
+# Origin-terminated TLS: the Xray XHTTP inbound presents its own valid cert for
+# domain.cdn. bootstrap.sh/edge issues it and writes these paths. When domain.cdn
+# is empty (XHTTP disabled) the template is dropped before it is rendered.
+xhttp.certFile: string required ^/[A-Za-z0-9._/-]+$
+xhttp.keyFile: string required ^/[A-Za-z0-9._/-]+$
 
 # --- hysteria ---------------------------------------------------------------
 hysteria.obfs: enum:none,salamander,gecko required

@@ -14,7 +14,16 @@
   },
   "streamSettings": {
     "network": "xhttp",
-    "security": "none",
+    "security": "tls",
+    "tlsSettings": {
+      "certificates": [
+        {
+          "certificateFile": "{{ xhttp.certFile }}",
+          "keyFile": "{{ xhttp.keyFile }}"
+        }
+      ],
+      "alpn": ["h2", "http/1.1"]
+    },
     "xhttpSettings": {
       "path": "{{ xhttp.path }}",
       "mode": "{{ xhttp.mode }}"

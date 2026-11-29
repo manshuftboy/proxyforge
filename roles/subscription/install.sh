@@ -57,7 +57,7 @@ H_SNIGUARD=$(cfg_get hysteria.sniGuard)
 CTRY=$(cfg_get tls.minVersion)
 KS=$(cfg_get keys.dir)
 
-for v in TITLE BASE DOMAIN_PROXY DOMAIN_CDN R_SHORTID R_FP R_MINVER X_PATH X_MODE P_R P_X H_PORT H_OBFS H_SNIGUARD CTRY KS; do
+for v in TITLE BASE DOMAIN_PROXY R_SHORTID R_FP R_MINVER X_PATH X_MODE P_R P_X H_PORT H_OBFS H_SNIGUARD CTRY KS; do
   [ -n "${!v}" ] || die 2 "config is missing a value for $v"
 done
 case $KS in /*) KABS=$KS ;; *) KABS=$ROOT/$KS ;; esac
@@ -123,20 +123,20 @@ reality_link = "vless://%s@%s?%s#%s" % (
     "&".join("%s=%s" % (k, enc(v)) for k, v in reality_params.items()),
     enc(m["title"] + "-reality"))
 
-# --- XHTTP-CDN on its own port (127.0.0.1-inbound, public CDN subdomain) -----
-# flow=xtls-rprx-vision is ONLY valid for type=tcp (VLESS Vision); XHTTP uses
-# its own transport and must NOT carry that flow parameter.
-x_params = {
-    "security": "reality", "encryption": "none", "pbk": m["pub"],
-    "headerType": "none", "fp": m["reality_fp"], "type": "xhttp",
-    "mode": m["xhttp_mode"], "path": m["xhttp_path"], "serviceName": m["xhttp_path"],
-    "host": m["domain_cdn"], "sni": m["domain_cdn"],
-    "sid": m["reality_shortid"]}
-x_addr = enc(m["domain_cdn"]) + ":" + str(m["port_xhttp"])
-x_link = "vless://%s@%s?%s#%s" % (
-    m["uuid"], x_addr,
-    "&".join("%s=%s" % (k, enc(v)) for k, v in x_params.items()),
-    enc(m["title"] + "-xhttp"))
+# --- XHTTP-CDN (Origin-terminated TLS on domain.cdn, no flow, type=xhttp) --
+# Present only when domain.cdn is non-empty (XHTTP enabled).
+x_link = ""
+if m.get("domain_cdn"):
+    x_params = {
+        "security": "tls", "encryption": "none",
+        "headerType": "none", "fp": m["reality_fp"], "type": "xhttp",
+        "mode": m["xhttp_mode"], "path": m["xhttp_path"], "serviceName": m["xhttp_path"],
+        "host": m["domain_cdn"], "sni": m["domain_cdn"]}
+    x_addr = enc(m["domain_cdn"]) + ":" + str(m["edge_port"])
+    x_link = "vless://%s@%s?%s#%s" % (
+        m["uuid"], x_addr,
+        "&".join("%s=%s" % (k, enc(v)) for k, v in x_params.items()),
+        enc(m["title"] + "-xhttp"))
 
 # --- Hysteria2 (UDP) ----------------------------------------------------------
 hy = "hysteria2://%s@%s:%s?sni=%s&insecure=1" % (
@@ -145,7 +145,10 @@ if m["h_obfs"] != "none":
     hy += "&obfs=salamander&obfs-password=%s" % enc(m["hobfs"])
 hy += "#%s" % enc(m["title"] + "-hy2")
 
-links = [reality_link, x_link, hy]
+links = [reality_link]
+if x_link:
+    links.append(x_link)
+links.append(hy)
 if not m.get("pub") or not m.get("hpw"):
     print("error: keys/reality_x25519.pub and keys/hysteria.pass are required", file=sys.stderr)
     sys.exit(3)

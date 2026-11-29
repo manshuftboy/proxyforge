@@ -23,9 +23,23 @@ map $ssl_preread_server_name $pf_edge_upstream {
     #PF-CDN-SNI-END
 }
 
+# Known SNI: route to the right loopback backend via the map above.
+# nginx stream selects a virtual server by SNI (server_name, nginx >= 1.25.5);
+# any name NOT listed here falls through to the default_server below and is
+# rejected before a certificate is chosen.
 server {
     listen {{ edge.listenPort }};
+    listen [::]:{{ edge.listenPort }};
     ssl_preread on;
+    server_name
+        {{ domain.proxy }}
+        #PF-PANEL-SNI-BEGIN
+        {{ panel.domain }}
+        #PF-PANEL-SNI-END
+        #PF-CDN-SNI-BEGIN
+        {{ domain.cdn }}
+        #PF-CDN-SNI-END
+        ;
     proxy_pass $pf_edge_upstream;
 
     # REALITY tunnels are long-lived; do not cut idle sessions short.
@@ -34,4 +48,13 @@ server {
     proxy_socket_keepalive on;
 
     # No proxy_protocol: REALITY needs the original stream byte-for-byte.
+}
+
+# Unknown SNI / direct IP scan: reject the TLS handshake before a certificate
+# is chosen, so no hostname or cert leaks. Requires nginx >= 1.19.4.
+server {
+    listen {{ edge.listenPort }} default_server;
+    listen [::]:{{ edge.listenPort }} default_server;
+    ssl_preread on;
+    ssl_reject_handshake on;
 }

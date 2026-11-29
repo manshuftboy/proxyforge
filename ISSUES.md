@@ -355,6 +355,22 @@ roles/edge/install.sh: line 276: DOMAIN_CDN: unbound variable
 
 ---
 
+## 24. Panel Seeding Did Not Enforce Self-Steal Loopback Dest for REALITY  ✅ FIXED (v4 Phase 4 hotfix)
+
+**File:** `roles/panel/install.sh`
+
+**Problem:** `roles/panel/install.sh` seeded the REALITY inbound with `dest: cfg["reality.dest"]` directly from config. If `config.yaml` had `reality.dest: domain.proxy:443` (or any external host:port) while `reality.destMode: selfsteal`, the Xray inbound would point to an external destination but `serverNames` contained the local domain. This caused SNI/dest mismatch: the REALITY handshake would be proxied to the external host which returned `tls: unrecognized_name`, breaking the connection. The deployed server at 65.109.185.206 had this exact issue — `dest: realmadridhys1.sasamahora.org:443` created a redirect loop through the edge SNI router (443→9443→443), and REALITY handshake failed with `unrecognized_name`.
+
+**Fix:** Panel role now derives `REALITY_DEST` from `reality.destMode`:
+- `selfsteal` → `127.0.0.1:port.masq` (loopback masquerade with valid LE cert for the same domain)
+- `remote` → `reality.dest` from config (external destination, matching SNI contract)
+
+If `destMode=selfsteal` but config has a non-loopback `reality.dest`, a warning is emitted and the loopback value is used. The derived `REALITY_DEST` is passed to the Python seeding block via environment variable, ensuring the seeded inbound always uses the correct destination.
+
+**v4 fix (Phase 4 hotfix):** Added `P_MASQ` and `REALITY_MODE` reads, dest derivation/validation logic, and Python env override. The panel role now guarantees the SNI/dest contract is valid for selfsteal deployments.
+
+---
+
 ## Summary by Category (v4-redesign)
 
 | Category | Issues | Phase 1 | Phase 2 | Phase 3 | Phase 4 |

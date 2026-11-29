@@ -90,6 +90,8 @@ DOMAIN=$(cfg_get domain.proxy)
 PANEL_DOMAIN=${PANEL_DOMAIN:-$DOMAIN}
 P_REALITY=$(cfg_get port.reality)
 P_XHTTP=$(cfg_get port.xhttp)
+P_MASQ=$(cfg_get port.masq)
+REALITY_MODE=$(cfg_get reality.destMode)
 KEYS=$(cfg_get keys.dir)
 case $KEYS in /*) ;; *) KEYS=$ROOT/$KEYS ;; esac
 [ -n "$DB" ] || DB=$PDB
@@ -110,6 +112,20 @@ done
 [ "$PPORT" != "$SUBPORT" ] || bad "panel.port and panel.subPort must differ"
 [ "$PPORT" != "$P_REALITY" ] && [ "$PPORT" != "$P_XHTTP" ] || bad "panel.port collides with a loopback proxy port"
 [ "$SUBPORT" != "$P_REALITY" ] && [ "$SUBPORT" != "$P_XHTTP" ] || bad "panel.subPort collides with a loopback proxy port"
+
+# REALITY dest: enforce selfsteal = loopback masquerade to avoid SNI/dest mismatch
+if [ "$IN_REALITY" = "true" ]; then
+  if [ "$REALITY_MODE" = "selfsteal" ]; then
+    REALITY_DEST="127.0.0.1:$P_MASQ"
+    CFG_DEST=$(cfg_get reality.dest)
+    if [ "$CFG_DEST" != "$REALITY_DEST" ]; then
+      say "warn: reality.destMode=selfsteal overrides reality.dest ($CFG_DEST -> $REALITY_DEST)"
+    fi
+  else
+    REALITY_DEST=$(cfg_get reality.dest)
+  fi
+  export REALITY_DEST
+fi
 
 case $BASEPATH in /*) ;; *) bad "panel.webBasePath must start with /" ;; esac
 case $SUBPATH  in /*) ;; *) bad "panel.subPath must start with /" ;; esac
@@ -390,7 +406,7 @@ def inbound_specs():
             "realitySettings": {
                 "show": False,
                 "xver": 0,
-                "dest": cfg["reality.dest"],
+                "dest": os.environ.get("REALITY_DEST") or cfg["reality.dest"],
                 "serverNames": [domain],
                 "privateKey": key("reality_x25519.priv"),
                 "shortIds": [key("reality.shortid") or cfg["reality.shortId"]],

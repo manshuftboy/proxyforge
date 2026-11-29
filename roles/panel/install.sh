@@ -270,7 +270,7 @@ PANEL_BCRYPT=$(panel_bcrypt_hash "$PPASS") || die 3 "cannot generate bcrypt hash
 python3 - "$CFG" "$DB" "$KEYS" "$PANEL_BCRYPT" "$PUSER" <<'PY' || die 3 "seeding failed"
 import json, os, re, sqlite3, sys
 
-cfg_p, db_p, keys_d, panel_bcrypt, panel_user = sys.argv[1:5]
+cfg_p, db_p, keys_d, panel_bcrypt, panel_user = sys.argv[1:6]
 
 def flat(path):
     d = {}

@@ -343,6 +343,18 @@ roles/edge/install.sh: line 276: DOMAIN_CDN: unbound variable
 
 ---
 
+## 23. Panel Seeding Fails with `ValueError: not enough values to unpack (expected 5, got 4)`  ✅ FIXED (v4 Phase 4 hotfix)
+
+**File:** `roles/panel/install.sh`
+
+**Problem:** In the Python seeding block, the argument unpacking uses `sys.argv[1:5]` which yields 4 elements (indices 1-4), but 5 arguments are passed from the shell (`$CFG`, `$DB`, `$KEYS`, `$PANEL_BCRYPT`, `$PUSER`). This causes `ValueError: not enough values to unpack (expected 5, got 4)`.
+
+**Fix:** Change `sys.argv[1:5]` to `sys.argv[1:6]` to correctly capture all 5 passed arguments.
+
+**v4 fix (Phase 4 hotfix):** Fixed the slice index. Panel seeding now works correctly.
+
+---
+
 ## Summary by Category (v4-redesign)
 
 | Category | Issues | Phase 1 | Phase 2 | Phase 3 | Phase 4 |
@@ -353,7 +365,7 @@ roles/edge/install.sh: line 276: DOMAIN_CDN: unbound variable
 | **Xray/XHTTP** | 18, 19 | 18 ✅, 19 ✅ | XHTTP architecture added | — | — |
 | **Security/Verify** | 4, 10, 14, 15 | — | — | 4 ✅, 10 ✅ | 14 ✅, 15 ✅ |
 | **Hysteria/Botguard** | 9, 10 | — | — | 9 ✅, 10 ✅ | — |
-| **Panel (3x-ui)** | 17, 19 | 17 ✅, 19 ✅ | — | — | — |
+| **Panel (3x-ui)** | 17, 19, 23 | 17 ✅, 19 ✅ | — | — | 23 ✅ |
 | **Firewall/Ports** | 1, 5, 19 | 1 ✅, 5 ✅, 19 ✅ | — | — | — |
 
 ---

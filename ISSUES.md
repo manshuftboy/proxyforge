@@ -313,11 +313,29 @@ net.core.wmem_max = 16777216
 
 ---
 
+## 21. Unbound Variable `DOMAIN_CDN` / `PORT_XHTTP` in `roles/edge/install.sh --check`  ✅ FIXED (v4 Phase 4 hotfix)
+
+**File:** `roles/edge/install.sh`
+
+**Problem:** In `--check` mode, the script references `DOMAIN_CDN` (line 276) and `PORT_XHTTP` (line 278) but never reads them from config.yaml. With `set -u`, this causes `unbound variable` error:
+```
+roles/edge/install.sh: line 276: DOMAIN_CDN: unbound variable
+```
+
+**Fix:**
+1. Read `domain.cdn` and `port.xhttp` from config using `cfg_get` (lines 193, 203)
+2. Use `${DOMAIN_CDN:-}` fallback in the condition check (line 276)
+3. `PORT_XHTTP` is now always defined (empty string if not in config)
+
+**v4 fix (Phase 4 hotfix):** Variables loaded from config. Safe parameter expansion used. `roles/edge/install.sh --check` now passes without unbound variable errors.
+
+---
+
 ## Summary by Category (v4-redesign)
 
 | Category | Issues | Phase 1 | Phase 2 | Phase 3 | Phase 4 |
 |----------|--------|---------|---------|---------|---------|
-| **Install Flow** | 1, 3, 5, 6, 20 | 1 ✅, 5 ✅ | — | 3 ✅, 6 ✅ | 20 ✅ |
+| **Install Flow** | 1, 3, 5, 6, 20, 21 | 1 ✅, 5 ✅ | — | 3 ✅, 6 ✅ | 20 ✅, 21 ✅ |
 | **Config Generation** | 2, 7, 18 | 18 ✅ | — | 2 ✅, 7 ✅ | — |
 | **nginx Compatibility** | 8, 11, 12, 13, 16 | 16 ✅ | 8 ✅, 11 ✅, 12 ✅, 13 ✅ | — | — |
 | **Xray/XHTTP** | 18, 19 | 18 ✅, 19 ✅ | XHTTP architecture added | — | — |

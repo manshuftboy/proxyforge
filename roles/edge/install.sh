@@ -190,6 +190,7 @@ PANEL_DOMAIN=${PANEL_DOMAIN:-$DOMAIN_PROXY}
 ACME_EMAIL=$(cfg_get edge.acmeEmail)
 PORT_MASQ=$(cfg_get port.masq)
 PORT_REALITY=$(cfg_get port.reality)
+PORT_XHTTP=$(cfg_get port.xhttp)
 EDGE_PORT=$(cfg_get edge.listenPort)
 CERT=$(cfg_get tls.certFile)
 KEY=$(cfg_get tls.keyFile)
@@ -199,6 +200,9 @@ DRS=$(cfg_get tls.drsEnable)
 # panel.domain from config (defaults to domain.proxy if empty)
 PANEL_DOMAIN_CFG=$(cfg_get panel.domain)
 [ -n "$PANEL_DOMAIN_CFG" ] && PANEL_DOMAIN="$PANEL_DOMAIN_CFG"
+
+# domain.cdn from config (optional for XHTTP)
+DOMAIN_CDN=$(cfg_get domain.cdn)
 
 for v in DOMAIN_PROXY PORT_MASQ PORT_REALITY EDGE_PORT CERT KEY; do
   [ -n "${!v}" ] || die 2 "config is missing a value for $v"
@@ -273,7 +277,7 @@ if [ "$PANEL_DOMAIN" != "$DOMAIN_PROXY" ]; then
   need_re "$STREAM_CONF" "^[[:space:]]*$PM[[:space:]]+127[.]0[.]0[.]1:$PORT_MASQ;"
 fi
 # domain.cdn SNI route to XHTTP port (only when set)
-if [ -n "$DOMAIN_CDN" ]; then
+if [ -n "${DOMAIN_CDN:-}" ]; then
   CD=${DOMAIN_CDN//./[.]}
   need_re "$STREAM_CONF" "^[[:space:]]*$CD[[:space:]]+127[.]0[.]0[.]1:$PORT_XHTTP;"
 fi

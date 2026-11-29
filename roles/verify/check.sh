@@ -41,16 +41,24 @@ ok()   { PASS=$((PASS+1)); printf '  PASS  %s\n' "$*"; }
 bad()  { FAIL=$((FAIL+1)); printf '  FAIL  %s\n' "$*"; }
 warn() { WARN=$((WARN+1)); printf '  WARN  %s\n' "$*"; }
 
-# ------------------------------------------------------------------ resolve -- + netns-independent self-routes
+# ------------------------------------------------------------------ resolve host + IPv6 bracket helper
 if [ -z "$HOST" ]; then
   HOST=$(curl -fsSL --max-time 5 https://ifconfig.me 2>/dev/null || true)
   if [ -z "$HOST" ]; then
     HOST=$(ip -4 route get 1.1.1.1 2>/dev/null | grep -oE 'src [0-9.]+' | head -1 | awk '{print $2}' || true)
   fi
 fi
+
+# IPv6 bracket wrapper for openssl/curl: if HOST contains ':', wrap in [...]
+host_for_connect() {  # $1 = raw host; prints host suitable for -connect/-resolve
+  case "$1" in *:*) printf '[%s]' "$1" ;; *) printf '%s' "$1" ;; esac
+}
+
 printf 'verify probe suite: host=%s port=%s probe=%s (read-only, nothing changes)\n' \
   "${HOST:-<unresolved>}" "$PROBE_PORT" "${PROBE_HOST:-<unset>}"
 [ -n "$HOST" ] || { echo "  cannot resolve public IP — pass --host"; exit 1; }
+
+HOST_CONNECT=$(host_for_connect "$HOST")
 
 # ------------------------------------------------------------------ MTU of default route
 mtu=$(ip route show default 2>/dev/null | grep -oE 'mtu [0-9]+' | head -1 | awk '{print $2}' || echo "")
@@ -100,7 +108,7 @@ if [ -z "$PROBE_HOST" ]; then
   warn "anti-disclosure: probe host unknown (domain.proxy missing) — skipped"
 else
   rnd_sni="p${RANDOM}-${RANDOM}.invalid"
-  out=$(tls_brief "$HOST" "$PROBE_PORT" "$rnd_sni")
+  out=$(tls_brief "$HOST_CONNECT" "$PROBE_PORT" "$rnd_sni")
   case "$out" in
     *"CONNECTION ESTABLISHED"*)
       subj=$(printf '%s\n' "$out" | grep -m1 'Peer certificate' || true)
@@ -116,7 +124,7 @@ fi
 
 # ------------------------------------------------------------------ direct-IP TLS: no cert disclosure
 # Connecting to the IP without SNI must not reveal the proxy domain's real certificate.
-out=$(tls_brief "$HOST" "$PROBE_PORT" "")
+out=$(tls_brief "$HOST_CONNECT" "$PROBE_PORT" "")
 case "$out" in
   *"CONNECTION ESTABLISHED"*)
     peer=$(printf '%s\n' "$out" | grep -m1 'Peer certificate' || true)
@@ -138,7 +146,7 @@ if [ -z "$PROBE_HOST" ]; then
   warn "OCSP: probe host unknown — skipped"
 else
   want_ocsp=$(cfg_get tls.ocspStapling)
-  oout=$(timeout 10 openssl s_client -status -connect "${HOST}:${PROBE_PORT}" -servername "$PROBE_HOST" </dev/null 2>&1 || true)
+  oout=$(timeout 10 openssl s_client -status -connect "${HOST_CONNECT}:${PROBE_PORT}" -servername "$PROBE_HOST" </dev/null 2>&1 || true)
   case "$oout" in
     *"OCSP Response Status: successful"*)
       ok "OCSP stapling active (Response Status: successful)" ;;
@@ -156,7 +164,7 @@ else
   esac
 fi
 
-# ------------------------------------------------------------------ extra port surface
+# ------------------------------------------------------------------ extra port surface (v4 policy: 443/tcp edge, 443/udp hysteria, 80/tcp ACME+redirect, 22/tcp SSH expected)
 if [ -z "$SCAN_PORTS" ]; then
   warn "port surface: --scan-ports not given — skipped"
 else
@@ -166,13 +174,26 @@ else
     if ! printf '%s' "$p" | grep -qE '^[0-9]{1,5}$' || [ "$p" -lt 1 ] || [ "$p" -gt 65535 ]; then
       warn "port surface: bad token '$p' skipped"; continue
     fi
+    # v4 expected open ports: 22 (SSH), 80 (ACME/redirect), 443 (edge), optionally 443 UDP (hysteria)
+    # Use INFO for expected ports, FAIL only for unexpected open ports
+    expected=""
+    case "$p" in
+      22) expected="SSH (expected open)" ;;
+      80) expected="HTTP/ACME redirect (expected open on Nginx)" ;;
+      443) expected="edge TLS (expected open)" ;;
+    esac
     if command -v nc >/dev/null 2>&1; then
       nc -z -w 3 "$HOST" "$p" >/dev/null 2>&1 && isopen=1 || isopen=0
     else
       (exec 3<>"/dev/tcp/${HOST}/${p}") 2>/dev/null && isopen=1 || isopen=0
     fi
-    if [ "$isopen" -eq 1 ]; then bad "port $p unexpectedly open on $HOST"
-    else ok "port $p closed or filtered"; fi
+    if [ "$isopen" -eq 1 ]; then
+      if [ -n "$expected" ]; then ok "port $p open — $expected"
+      else bad "port $p unexpectedly open on $HOST"; fi
+    else
+      if [ -n "$expected" ]; then warn "port $p closed/filtered — expected open ($expected)"
+      else ok "port $p closed or filtered"; fi
+    fi
   done
 fi
 

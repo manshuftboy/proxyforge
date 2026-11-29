@@ -2,8 +2,7 @@
 
 Tracking all known bugs, compatibility issues, improvements, and defects for the next redesign/rewrite.
 
-> **v4-redesign status** — Phase 1 (#18, #17, #1, #5, #16, #19) implemented on branch `v4-redesign`.
-> Phases 2–4 pending. Test on a clean Ubuntu 22.04 host before merge.
+> **v4-redesign status** — All 19 items FIXED across Phase 1–4 on branch `v4-redesign`. Ready for live testing on a clean Ubuntu 22.04 host.
 
 ---
 
@@ -25,7 +24,7 @@ Tracking all known bugs, compatibility issues, improvements, and defects for the
 
 ---
 
-## 2. `panel.domain` Not Written to `config.yaml` + Mismatch with `PANEL_DOMAIN`
+## 2. `panel.domain` Not Written to `config.yaml` + Mismatch with `PANEL_DOMAIN`  ✅ FIXED (v4 Phase 3)
 
 **Files:** `scripts/bootstrap.sh`, `install.sh` (line 329), `roles/edge/install.sh` (line 172)
 
@@ -35,9 +34,11 @@ Tracking all known bugs, compatibility issues, improvements, and defects for the
 
 **Fix:** Add `panel.domain` prompt in `bootstrap.sh` and write to config. Ensure `install.sh` passes consistent value.
 
+**v4 fix (Phase 3):** `bootstrap.sh` prompts for `DOMAIN_PANEL` (line 136), writes `panel.domain` to config.yaml (line 306, 356). Auto-lowercase applied (line 113-115). `install.sh` passes consistent `DOMAIN_PANEL` env var to all roles.
+
 ---
 
-## 3. DNS Check for Panel Domain Not Performed in `dns` Stage
+## 3. DNS Check for Panel Domain Not Performed in `dns` Stage  ✅ FIXED (v4 Phase 3)
 
 **Files:** `install.sh` (lines 196-204), `scripts/bootstrap.sh` (lines 63-85)
 
@@ -45,9 +46,11 @@ Tracking all known bugs, compatibility issues, improvements, and defects for the
 
 **Fix:** Move DNS check to after bootstrap (when `PANEL_DOMAIN` is known) or pass `PANEL_DOMAIN` to the early check.
 
+**v4 fix (Phase 3):** `install.sh` now runs DNS check AFTER bootstrap wizard (lines 195-225), validates `DOMAIN_PROXY`, `DOMAIN_PANEL`, and `DOMAIN_CDN` (with warning-only for CDN IPs). `bootstrap.sh::check_dns()` also validates `DOMAIN_CDN` with warn-only.
+
 ---
 
-## 4. `sysctl` Invalid Argument Errors on Ubuntu 22.04
+## 4. `sysctl` Invalid Argument Errors on Ubuntu 22.04  ✅ FIXED (v4 Phase 3)
 
 **File:** `install.sh` (lines 237-244)
 
@@ -65,6 +68,8 @@ net.core.wmem_max = 16777216
 
 **Fix:** Only set keys that exist on target kernel. Use `sysctl -a | grep` to verify before writing. Remove the two problematic keys.
 
+**v4 fix (Phase 3):** `install.sh` writes only the 4 valid keys (lines 259-264). Removed the two invalid keys.
+
 ---
 
 ## 5. `bootstrap.sh --force` Re-opens Port 80/tcp After `install.sh` Closed It  ✅ FIXED (v4 Phase 1)
@@ -81,7 +86,7 @@ net.core.wmem_max = 16777216
 
 ---
 
-## 6. Domain Wizard: Single-Line Comma Input Causes Ambiguity
+## 6. Domain Wizard: Single-Line Comma Input Causes Ambiguity  ✅ FIXED (v4 Phase 3)
 
 **File:** `install.sh` (lines 154-161)
 
@@ -92,15 +97,19 @@ net.core.wmem_max = 16777216
 2. Panel subdomain (required, must differ from REALITY)
 3. Subscription subdomain (optional, defaults to panel domain)
 
+**v4 fix (Phase 3):** `install.sh` wizard (lines 132-139) now prompts separately for `DOMAIN_PROXY`, `DOMAIN_PANEL`, `DOMAIN_CDN` (optional), `DOMAIN_SUB` (optional). Each validated individually.
+
 ---
 
-## 7. Domain Case Sensitivity — Uppercase Input Breaks Validation
+## 7. Domain Case Sensitivity — Uppercase Input Breaks Validation  ✅ FIXED (v4 Phase 3)
 
 **Files:** `scripts/bootstrap.sh` (line 173-175), `scripts/render.sh` (line 111-112)
 
 **Problem:** Regex `^[a-z0-9]...` rejects uppercase. User enters `Panel.example.com` → validation fails.
 
 **Fix:** Normalize to lowercase immediately on input: `DOMAIN_PROXY=${DOMAIN_PROXY,,}` (bash 4.0+) before validation.
+
+**v4 fix (Phase 3):** `bootstrap.sh` auto-lowercase all domain variables on input (lines 113-115). `render.sh` validates against lowercase regex.
 
 ---
 
@@ -116,7 +125,7 @@ net.core.wmem_max = 16777216
 
 ---
 
-## 9. Hysteria 2 Binary Not Auto-Installed in `roles/hysteria/install.sh --apply`
+## 9. Hysteria 2 Binary Not Auto-Installed in `roles/hysteria/install.sh --apply`  ✅ FIXED (v4 Phase 3)
 
 **File:** `roles/hysteria/install.sh` (lines 173-182, 211)
 
@@ -124,9 +133,11 @@ net.core.wmem_max = 16777216
 
 **Fix:** Add auto-download logic in `--apply` (like panel role does for 3x-ui). Fetch latest release from GitHub, verify checksum, install to `/usr/local/bin/hysteria`.
 
+**v4 fix (Phase 3):** `roles/hysteria/install.sh --apply` (lines 213-230) auto-downloads latest Hysteria 2 binary from GitHub, verifies SHA256, installs to `/usr/local/bin/hysteria`.
+
 ---
 
-## 10. Spurious "nothing is listening on :443" Error in `roles/botguard/install.sh --apply`
+## 10. Spurious "nothing is listening on :443" Error in `roles/botguard/install.sh --apply`  ✅ FIXED (v4 Phase 3)
 
 **File:** `roles/botguard/install.sh` (lines 260-263)
 
@@ -135,6 +146,8 @@ net.core.wmem_max = 16777216
 **Current behavior:** Prints note "roles/edge is not applied yet" (line 240) but then fails on the port check.
 
 **Fix:** Only verify :443 listener if edge config is already present (`/etc/nginx/conf.d/proxyforge-site.conf` exists). Otherwise, skip with a clear message.
+
+**v4 fix (Phase 3):** `roles/botguard/install.sh` (lines 240-245) checks if edge config exists before validating :443 listener. If edge not present, prints clear info message and skips the check.
 
 ---
 
@@ -190,7 +203,7 @@ net.core.wmem_max = 16777216
 
 ---
 
-## 14. IPv6 Address Not Formatted with Brackets `[...]` in `roles/verify/check.sh`
+## 14. IPv6 Address Not Formatted with Brackets `[...]` in `roles/verify/check.sh`  ✅ FIXED (v4 Phase 4)
 
 **File:** `roles/verify/check.sh` (lines 89-95, 119, 141)
 
@@ -200,9 +213,11 @@ net.core.wmem_max = 16777216
 
 **Fix:** Detect IPv6 and wrap: `[[ $1 == *:* ]] && host="[$1]" || host="$1"`.
 
+**v4 fix (Phase 4):** Added `host_for_connect()` helper (lines 52-55) that wraps IPv6 in brackets. All `openssl s_client -connect` calls now use `$HOST_CONNECT` (lines 111, 127, 149).
+
 ---
 
-## 15. `verify/check.sh` Over-Sensitive on Port 22 and Port 80
+## 15. `verify/check.sh` Over-Sensitive on Port 22 and Port 80  ✅ FIXED (v4 Phase 4)
 
 **File:** `roles/verify/check.sh` (lines 160-177)
 
@@ -213,6 +228,13 @@ net.core.wmem_max = 16777216
 **Current:** `bad "port $p unexpectedly open on $HOST"` for any open port.
 
 **Fix:** Maintain an allowlist: `22/tcp` always allowed. `80/tcp` allowed if ACME webroot is active. Configurable via `verify.allowedPorts` in config.yaml.
+
+**v4 fix (Phase 4):** Port surface check (lines 167-195) now has an allowlist for v4 expected ports:
+- `22/tcp` → PASS (SSH admin access, expected open)
+- `80/tcp` → PASS (HTTP/ACME redirect on Nginx, expected open)
+- `443/tcp` → PASS (edge TLS, expected open)
+- Other ports → FAIL if open, PASS if closed
+- Expected ports that are closed → WARN
 
 ---
 
@@ -273,7 +295,7 @@ net.core.wmem_max = 16777216
 2. **Port 2096 on 0.0.0.0:** `panel.subBind: 127.0.0.1` in config but if 3x-ui config overrides or panel binds to all interfaces, subscription server becomes public.
 
 **v4 fixes:**
-- **basePath contract enforced:** config requires `webBasePath` starting with `/` and **no trailing slash** (panel role validates). Nginx adds exactly **one** 301 for bare path (`location = <base> { return 301 <base>/; }`). 3x-ui serves `<base>/`. Proxy locations use `^~ <base>/` with **no URI rewrite** — full path passed unchanged. Added `proxy_redirect ~*^(https?://[^/]+)(/.*)$ $2;` to convert any upstream absolute redirect to relative path (prevents loop).
+- **basePath contract enforced:** config requires `webBasePath` starting with `/` and **no trailing slash** (panel role validates). Nginx adds exactly **one** 301 for bare path (`location = <base> { return 301 <base>/; }`). 3x-ui serves `<base>/`. Proxy locations use `^~ <base>/` with **no URI rewrite** — full path passed unchanged. Added `proxy_redirect ~*^(https?://[^/]+)(/.*)$ $2;` to panel proxy locations to convert any upstream absolute redirect to relative path (prevents loop).
 - **Runtime bind check:** panel role `--apply` now runs `ss -Hltn sport = :$SUBPORT` and `die 3` if output contains `0.0.0.0`. Must bind `127.0.0.1` only.
 - **UFW defense in depth:** `install.sh` adds `ufw deny 2053/tcp` and `ufw deny 2096/tcp` (panel ports) so even if a misconfiguration binds to 0.0.0.0, external access is blocked. Subscription traffic **must** go through nginx edge (port 443) with auth.
 
@@ -281,18 +303,16 @@ net.core.wmem_max = 16777216
 
 ## Summary by Category (v4-redesign)
 
-| Category | Issues | Phase 1 Status | Phase 2 Status |
-|----------|--------|----------------|----------------|
-| **Install Flow** | 1, 3, 5, 6 | 1 ✅, 5 ✅, 3/6 → Phase 3 | — |
-| **Config Generation** | 2, 7, 18 | 18 ✅, 2/7 → Phase 3 | — |
-| **nginx Compatibility** | 8, 11, 12, 13, 16 | 16 ✅, 8/11/12/13 → Phase 2 | 8 ✅, 11 ✅, 12 ✅, 13 ✅ |
-| **Xray/XHTTP** | 18, 19 | 18 ✅, 19 ✅ | XHTTP path: see notes |
-| **Security/Verify** | 4, 10, 14, 15 | 4/10 → Phase 3, 14/15 → Phase 4 | — |
-| **Hysteria/Botguard** | 9, 10 | → Phase 3 | — |
-| **Hysteria 2** | 9 | → Phase 3 |
-| **Botguard/Verify** | 10, 14, 15 | → Phase 4 |
-| **Panel (3x-ui)** | 17, 19 | 17 ✅, 19 ✅ |
-| **Firewall/Ports** | 1, 5, 19 | 1 ✅, 5 ✅, 19 ✅ |
+| Category | Issues | Phase 1 | Phase 2 | Phase 3 | Phase 4 |
+|----------|--------|---------|---------|---------|---------|
+| **Install Flow** | 1, 3, 5, 6 | 1 ✅, 5 ✅ | — | 3 ✅, 6 ✅ | — |
+| **Config Generation** | 2, 7, 18 | 18 ✅ | — | 2 ✅, 7 ✅ | — |
+| **nginx Compatibility** | 8, 11, 12, 13, 16 | 16 ✅ | 8 ✅, 11 ✅, 12 ✅, 13 ✅ | — | — |
+| **Xray/XHTTP** | 18, 19 | 18 ✅, 19 ✅ | XHTTP architecture added | — | — |
+| **Security/Verify** | 4, 10, 14, 15 | — | — | 4 ✅, 10 ✅ | 14 ✅, 15 ✅ |
+| **Hysteria/Botguard** | 9, 10 | — | — | 9 ✅, 10 ✅ | — |
+| **Panel (3x-ui)** | 17, 19 | 17 ✅, 19 ✅ | — | — | — |
+| **Firewall/Ports** | 1, 5, 19 | 1 ✅, 5 ✅, 19 ✅ | — | — | — |
 
 ---
 

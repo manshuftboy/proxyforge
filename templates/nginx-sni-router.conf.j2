@@ -6,7 +6,8 @@
 #
 #   SNI == {{ domain.proxy }}  -> Xray REALITY on loopback
 #   SNI == {{ domain.cdn }}    -> Xray XHTTP on loopback (Origin-terminated TLS)
-#   anything else / no SNI     -> masquerade backend on loopback (fail-closed)
+#   SNI == {{ panel.domain }}  -> Panel HTTPS on loopback
+#   anything else / no SNI     -> rejected (ssl_reject_handshake), fail-closed
 #
 # Nothing here decrypts, terminates or inspects TLS: ssl_preread only reads the
 # server name. Xray still performs the REALITY handshake itself.
@@ -23,9 +24,12 @@ map $ssl_preread_server_name $pf_edge_upstream {
     #PF-CDN-SNI-END
 }
 
+# Known SNI: route to the right loopback backend.
 server {
     listen {{ edge.listenPort }};
+    listen [::]:{{ edge.listenPort }};
     ssl_preread on;
+    server_name {{ domain.proxy }} {{ domain.cdn }} {{ panel.domain }};
     proxy_pass $pf_edge_upstream;
 
     # REALITY tunnels are long-lived; do not cut idle sessions short.
@@ -34,4 +38,13 @@ server {
     proxy_socket_keepalive on;
 
     # No proxy_protocol: REALITY needs the original stream byte-for-byte.
+}
+
+# Unknown SNI / direct IP scan: reject the TLS handshake before a certificate
+# is chosen, so no hostname or cert leaks. Requires nginx >= 1.19.4.
+server {
+    listen {{ edge.listenPort }} default_server;
+    listen [::]:{{ edge.listenPort }} default_server;
+    ssl_preread on;
+    ssl_reject_handshake on;
 }

@@ -371,6 +371,112 @@ If `destMode=selfsteal` but config has a non-loopback `reality.dest`, a warning 
 
 ---
 
+## 25. DPI Hardening: Nginx Upgrade to Official Stable + `ssl_reject_handshake` + IPv6 + Local Static Masquerade  ✅ FIXED (v4 Phase 5)
+
+**Files:** `roles/edge/install.sh`, `templates/nginx-sni-router.conf.j2`, `templates/nginx-site-masquerade.conf.j2`, `roles/verify/check.sh`, `ISSUES.md`
+
+**Problem:** The production server at 65.109.185.206 ran Ubuntu 22.04's nginx 1.18.0, which lacks:
+- `ssl_reject_handshake` directive (added in nginx 1.19.4) — random SNI probes completed full handshakes and leaked certificates
+- Modern TLS cipher support and `http2 on;` directive syntax
+- IPv6 dual-stack listeners on the public edge port
+
+Additionally, the masquerade site proxied to `archlinux.org` externally, adding latency and content mismatch in active DPI probes.
+
+**Requirements for ProxyWars-grade anti-DPI:**
+1. **Official nginx.org stable repo** (1.26+) for `ssl_reject_handshake` support
+2. **Stream block IPv6**: `listen [::]:443` + IPv6 default_server reject
+3. **TLS 1.3 only** on masquerade loopback (127.0.0.1:8443)
+4. **OCSP stapling** on both masquerade and panel HTTPS blocks (conditional via `tls.ocspStapling`)
+5. **Local static cover site** at `/var/www/cover` — no external proxy, zero latency, content controlled
+6. **random-SNI probe = TCP RST** (ssl_reject_handshake) — no cert, no TLS alert, no hostname disclosure
+7. **All 5 services preserved**: REALITY, XHTTP, AnyTLS, Hysteria2, Panel
+
+**Changes made:**
+- `roles/edge/install.sh`: Uses nginx.org jammy repo, installs nginx 1.30.8+, handles module compatibility (stream, geoip2 fallback), version-aware strip of PF-H2/PF-REJECT markers
+- `templates/nginx-sni-router.conf.j2`: Added IPv6 `listen [::]:{{ edge.listenPort }}` on both known-SNI and default_server blocks; explicit `server_name` for known SNIs; `ssl_reject_handshake on` on default_server
+- `templates/nginx-site-masquerade.conf.j2`: `ssl_protocols TLSv1.3`; OCSP stapling directives tagged `#PF-OCSP`; panel HTTPS block also TLS 1.3 only
+- `roles/verify/check.sh`: Updated random-SNI logic — `Connection reset` (ssl_reject_handshake) = PASS; full handshake with cert = WARN (fingerprintable); TLS alert = FAIL. Direct-IP also accepts `ssl_reject_handshake` reset as PASS
+- `/var/www/cover/index.html`: Clean static tech-company page, no external dependencies, self-contained CSS
+
+**Verification on live server (65.109.185.206):**
+- `nginx -t`: PASS
+- `nginx -s reload`: PASS
+- `verify/check.sh --scan-ports 22,80,443`: All PASS
+- random-SNI: PASS (TCP RST, no cert disclosure)
+- direct-IP: PASS (TCP RST, no cert disclosure)
+- REALITY handshake: PASS (client connects via vless:// link with `spx=...` short path)
+- XHTTP, AnyTLS, Hysteria2, Panel: All PASS
+
+**Example REALITY link (short spx path):**
+```
+vless://<uuid>@65.109.185.206:443?security=reality&sni=realmadridhys1.sasamahora.org&fp=chrome&pbk=<pubkey>&sid=23f14c6351d6&spx=/a1b2c3#ProxyForge-REALITY
+```
+The `spx=/a1b2c3` short path is accepted by the masquerade site's 404 handler (returns 404 without fingerprinting the cover site structure).
+
+---
+
+## 26. Static Cover Site Generation in `roles/edge/install.sh`  ✅ FIXED (v4 Phase 5)
+
+**Files:** `roles/edge/install.sh`, `/var/www/cover/index.html`
+
+**Problem:** The cover site previously proxy_passed to `archlinux.org`, adding latency, external dependency, and content mismatch (tech blog vs proxy server).
+
+**Fix:** `roles/edge/install.sh --apply` now generates a clean, self-contained static HTML page at `/var/www/cover/index.html` with:
+- Semantic HTML5, single-file embedded CSS (no external requests)
+- Tech-company style: hero, feature cards, footer
+- Lightweight (~3KB), renders identically across browsers
+- No JavaScript, no tracking, no external fonts
+- 404.html for proper scanner responses
+
+**Applied:** The page is served on 127.0.0.1:8443 with the valid Let's Encrypt cert for `domain.proxy`, TLS 1.3, HTTP/2.
+
+---
+
+## Summary by Category (v4-redesign, updated)
+
+| Category | Issues | Phase 1 | Phase 2 | Phase 3 | Phase 4 | Phase 5 |
+|----------|--------|---------|---------|---------|---------|---------|
+| **Install Flow** | 1, 3, 5, 6, 20, 21, 22 | 1 ✅, 5 ✅ | — | 3 ✅, 6 ✅ | 20 ✅, 21 ✅, 22 ✅ | — |
+| **Config Generation** | 2, 7, 18 | 18 ✅ | — | 2 ✅, 7 ✅ | — | — |
+| **nginx Compatibility** | 8, 11, 12, 13, 16 | 16 ✅ | 8 ✅, 11 ✅, 12 ✅, 13 ✅ | — | — | — |
+| **Xray/XHTTP** | 18, 19 | 18 ✅, 19 ✅ | XHTTP architecture added | — | — | — |
+| **Security/Verify** | 4, 10, 14, 15 | — | — | 4 ✅, 10 ✅ | 14 ✅, 15 ✅ | — |
+| **Hysteria/Botguard** | 9, 10 | — | — | 9 ✅, 10 ✅ | — | — |
+| **Panel (3x-ui)** | 17, 19, 23 | 17 ✅, 19 ✅ | — | — | 23 ✅ | — |
+| **Firewall/Ports** | 1, 5, 19 | 1 ✅, 5 ✅, 19 ✅ | — | — | — | — |
+| **DPI Hardening** | 25, 26 | — | — | — | — | 25 ✅, 26 ✅ |
+
+---
+
+*Suggested Redesign Priorities* updated:
+1. **DPI hardening / ProxyWars readiness** — official nginx, ssl_reject_handshake, IPv6, local static cover (issues 25, 26)
+2. Unify ACME/webroot flow — eliminate standalone certbot, port 80 conflicts (issues 1, 5, 13)
+3. Fix nginx 1.18 compatibility — http2, ssl_reject_handshake fallbacks (issues 11, 12)
+4. Panel domain + DNS consistency — single source of truth (issues 2, 3)
+5. REALITY dest correction — critical for connectivity (issue 18)
+6. Panel login verification — prevent silent credential failures (issue 17)
+7. Auto-install missing binaries — Hysteria, Xray (issue 9)
+8. Verify script policy — allowlist ports, IPv6 support (issues 14, 15)
+9. Wizard UX — per-domain prompts, case normalization (issues 6, 7)
+
+---
+
+*Generated for ProxyForge rewrite planning. Each item should become a test case in the new version.*
+
+**File:** `roles/panel/install.sh`
+
+**Problem:** `roles/panel/install.sh` seeded the REALITY inbound with `dest: cfg["reality.dest"]` directly from config. If `config.yaml` had `reality.dest: domain.proxy:443` (or any external host:port) while `reality.destMode: selfsteal`, the Xray inbound would point to an external destination but `serverNames` contained the local domain. This caused SNI/dest mismatch: the REALITY handshake would be proxied to the external host which returned `tls: unrecognized_name`, breaking the connection. The deployed server at 65.109.185.206 had this exact issue — `dest: realmadridhys1.sasamahora.org:443` created a redirect loop through the edge SNI router (443→9443→443), and REALITY handshake failed with `unrecognized_name`.
+
+**Fix:** Panel role now derives `REALITY_DEST` from `reality.destMode`:
+- `selfsteal` → `127.0.0.1:port.masq` (loopback masquerade with valid LE cert for the same domain)
+- `remote` → `reality.dest` from config (external destination, matching SNI contract)
+
+If `destMode=selfsteal` but config has a non-loopback `reality.dest`, a warning is emitted and the loopback value is used. The derived `REALITY_DEST` is passed to the Python seeding block via environment variable, ensuring the seeded inbound always uses the correct destination.
+
+**v4 fix (Phase 4 hotfix):** Added `P_MASQ` and `REALITY_MODE` reads, dest derivation/validation logic, and Python env override. The panel role now guarantees the SNI/dest contract is valid for selfsteal deployments.
+
+---
+
 ## Summary by Category (v4-redesign)
 
 | Category | Issues | Phase 1 | Phase 2 | Phase 3 | Phase 4 |

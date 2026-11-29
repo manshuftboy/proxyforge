@@ -301,11 +301,23 @@ net.core.wmem_max = 16777216
 
 ---
 
+## 20. Function Called Before Definition — `resolve_panel_ver` in `install.sh`  ✅ FIXED (v4 Phase 4 hotfix)
+
+**File:** `install.sh`
+
+**Problem:** `resolve_panel_ver()` was defined at line ~180 but called at line 143 (inside the wizard block). In Bash, functions must be defined before use. Running `install.sh --dry-run` failed with `line 143: resolve_panel_ver: command not found`.
+
+**Fix:** Move `resolve_panel_ver()` definition before the wizard block (above line 132), immediately after the `lcase()` helper. Remove the duplicate definition later in the file.
+
+**v4 fix (Phase 4 hotfix):** Function moved to line 131. Duplicate definition removed. `bash -n install.sh` and `DRY_RUN=1 install.sh --dry-run` both pass.
+
+---
+
 ## Summary by Category (v4-redesign)
 
 | Category | Issues | Phase 1 | Phase 2 | Phase 3 | Phase 4 |
 |----------|--------|---------|---------|---------|---------|
-| **Install Flow** | 1, 3, 5, 6 | 1 ✅, 5 ✅ | — | 3 ✅, 6 ✅ | — |
+| **Install Flow** | 1, 3, 5, 6, 20 | 1 ✅, 5 ✅ | — | 3 ✅, 6 ✅ | 20 ✅ |
 | **Config Generation** | 2, 7, 18 | 18 ✅ | — | 2 ✅, 7 ✅ | — |
 | **nginx Compatibility** | 8, 11, 12, 13, 16 | 16 ✅ | 8 ✅, 11 ✅, 12 ✅, 13 ✅ | — | — |
 | **Xray/XHTTP** | 18, 19 | 18 ✅, 19 ✅ | XHTTP architecture added | — | — |

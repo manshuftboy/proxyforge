@@ -129,6 +129,24 @@ ask() {  # ask VAR "prompt" default
 # lowercase all domain answers automatically
 lcase() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 
+resolve_panel_ver() {  # -> vX.Y.Z ; "" -> v3.8.0 ; latest -> real GitHub tag
+  local v tag
+  v=$(printf '%s' "${1:-}" | tr -d '[:space:]')
+  case $v in
+    "")  printf 'v3.8.0'; return 0 ;;
+    latest|LATEST|Latest)
+      if [ "$DRY_RUN" = 1 ]; then printf 'latest'; return 0; fi
+      tag=$(curl -fsSL --max-time 10 https://api.github.com/repos/MHSanaei/3x-ui/releases/latest 2>/dev/null \
+            | grep -m1 '"tag_name"' | cut -d'"' -f4 || true)
+      [ -n "$tag" ] || die 4 "could not resolve the latest 3x-ui release; pass a version such as 3.8.0"
+      printf '%s' "$tag"; return 0 ;;
+  esac
+  while :; do case $v in [vV]*) v=${v#?} ;; *) break ;; esac; done
+  printf '%s' "$v" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' \
+    || die 2 "invalid 3x-ui version '$1' (use 3.8.0, v3.8.0 or latest)"
+  printf 'v%s' "$v"
+}
+
 ask DOMAIN_PROXY "domain.proxy (REALITY subdomain, e.g. edge.example.com)" "edge.example.com"
 DOMAIN_PROXY=$(lcase "$DOMAIN_PROXY")
 ask DOMAIN_PANEL "domain.panel (3x-ui panel subdomain, e.g. panel.example.com)" "panel.example.com"
@@ -156,24 +174,6 @@ esac
 rand_hex() {  # rand_hex BYTES
   if command -v openssl >/dev/null 2>&1; then openssl rand -hex "$1"
   else head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; fi
-}
-
-resolve_panel_ver() {  # -> vX.Y.Z ; "" -> v3.8.0 ; latest -> real GitHub tag
-  local v tag
-  v=$(printf '%s' "${1:-}" | tr -d '[:space:]')
-  case $v in
-    "")  printf 'v3.8.0'; return 0 ;;
-    latest|LATEST|Latest)
-      if [ "$DRY_RUN" = 1 ]; then printf 'latest'; return 0; fi
-      tag=$(curl -fsSL --max-time 10 https://api.github.com/repos/MHSanaei/3x-ui/releases/latest 2>/dev/null \
-            | grep -m1 '"tag_name"' | cut -d'"' -f4 || true)
-      [ -n "$tag" ] || die 4 "could not resolve the latest 3x-ui release; pass a version such as 3.8.0"
-      printf '%s' "$tag"; return 0 ;;
-  esac
-  while :; do case $v in [vV]*) v=${v#?} ;; *) break ;; esac; done
-  printf '%s' "$v" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' \
-    || die 2 "invalid 3x-ui version '$1' (use 3.8.0, v3.8.0 or latest)"
-  printf 'v%s' "$v"
 }
 
 # generated, never asked

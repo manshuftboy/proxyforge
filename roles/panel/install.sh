@@ -446,8 +446,10 @@ def inbound_specs():
             stream = {
                 "network": "xhttp",
                 "security": "reality",
-                "externalProxy": [{"forceTls": "tls", "dest": assets,
+                "externalProxy": [{"forceTls": "same", "dest": assets,
                                    "port": 443, "remark": ""}],
+                # forceTls="same": preserve inbound security (reality) in generated link;
+                # "tls" would override to security=tls and drop pbk/sid/fp/sni
                 "realitySettings": {
                     "show": False,
                     "xver": 0,

@@ -152,9 +152,9 @@ ask EDGE_ACME_EMAIL  'ACME contact email'               "admin@$DOMAIN_MAIN"
 printf -- '\n-- ports --\n'
 ask EDGE_LISTEN_PORT 'Public TCP port owned by edge'    '443'
 ask PORT_REALITY     'Loopback port for Xray REALITY'   '9443'
-ask PORT_PANEL_REALITY 'Loopback port for panel REALITY (non-conflicting)' '19443'
 ask PORT_MASQ        'Loopback port for nginx masquerade' '8443'
 ask PORT_XHTTP       'Loopback port for XHTTP'          '9444'
+ask PORT_XHTTP_REALITY  'Loopback port for XHTTP+REALITY'   '9446'
 
 printf -- '\n-- reality --\n'
 ask REALITY_DEST_MODE 'dest mode (selfsteal/remote)'    'selfsteal'
@@ -166,6 +166,7 @@ ask_bool HYSTERIA_HOP 'enable UDP port hopping'         false
 ask HYSTERIA_PORT     'UDP listen port'                 '443'
 ask HYSTERIA_SNIGUARD 'sniGuard (disable/dns-san/strict)' 'disable'
 ask HYSTERIA_MASQ     'masquerade URL'                  "https://$DOMAIN_PROXY/"
+ask HYSTERIA_GEOIP    'geoip.dat path for geoip:ir block (blank=off)' '/usr/local/x-ui/bin/geoip.dat'
 
 printf -- '\n-- botguard --\n'
 ask BOTGUARD_RATE     'rate limit'                      '10r/s'
@@ -210,17 +211,18 @@ if [ -n "$DOMAIN_CDN" ] && { [ "$DOMAIN_CDN" = "$DOMAIN_MAIN" ] || [ "$DOMAIN_CD
   bad "domain.cdn must be distinct from main/proxy/panel"
 fi
 if [ "$PORT_REALITY" = "$PORT_MASQ" ]; then bad "port.reality and port.masq collide"; fi
-if [ "$PORT_PANEL_REALITY" = "$PORT_MASQ" ]; then bad "port.panelReality and port.masq collide"; fi
 if [ "$PORT_XHTTP" = "$PORT_REALITY" ]; then bad "port.xhttp and port.reality collide"; fi
-if [ "$PORT_XHTTP" = "$PORT_PANEL_REALITY" ]; then bad "port.xhttp and port.panelReality collide"; fi
 if [ "$PORT_XHTTP" = "$PORT_MASQ" ]; then bad "port.xhttp and port.masq collide"; fi
-if [ "$EDGE_LISTEN_PORT" = "$PORT_REALITY" ] || [ "$EDGE_LISTEN_PORT" = "$PORT_PANEL_REALITY" ] || [ "$EDGE_LISTEN_PORT" = "$PORT_MASQ" ]; then
+if [ "$PORT_XHTTP_REALITY" = "$PORT_REALITY" ]; then bad "port.xhttpReality and port.reality collide"; fi
+if [ "$PORT_XHTTP_REALITY" = "$PORT_MASQ" ]; then bad "port.xhttpReality and port.masq collide"; fi
+if [ "$PORT_XHTTP_REALITY" = "$PORT_XHTTP" ]; then bad "port.xhttpReality and port.xhttp collide"; fi
+if [ "$EDGE_LISTEN_PORT" = "$PORT_REALITY" ] || [ "$EDGE_LISTEN_PORT" = "$PORT_MASQ" ]; then
   bad "edge port must not equal a loopback port"
 fi
 if [ "$PANEL_PORT" = "$PANEL_SUBPORT" ]; then
   bad "panel.port and panel.subPort must differ"
 fi
-for p in "$PORT_REALITY" "$PORT_MASQ" "$PORT_XHTTP" "$EDGE_LISTEN_PORT"; do
+for p in "$PORT_REALITY" "$PORT_MASQ" "$PORT_XHTTP" "$PORT_XHTTP_REALITY"; do
   if [ "$PANEL_PORT" = "$p" ]; then bad "panel.port collides with $p"; fi
   if [ "$PANEL_SUBPORT" = "$p" ]; then bad "panel.subPort collides with $p"; fi
 done
@@ -326,7 +328,7 @@ edge.acmeEmail: $EDGE_ACME_EMAIL
 port.reality: $PORT_REALITY
 port.masq: $PORT_MASQ
 port.xhttp: $PORT_XHTTP
-port.panelReality: $PORT_PANEL_REALITY
+port.xhttpReality: $PORT_XHTTP_REALITY
 
 reality.destMode: $REALITY_DEST_MODE
 reality.dest: $REALITY_DEST
@@ -345,6 +347,7 @@ hysteria.portHopping: $HYSTERIA_HOP
 hysteria.listenPort: $HYSTERIA_PORT
 hysteria.sniGuard: $HYSTERIA_SNIGUARD
 hysteria.masqueradeUrl: $HYSTERIA_MASQ
+hysteria.geoipFile: ${HYSTERIA_GEOIP:-}
 hysteria.binPath: /usr/local/bin/hysteria
 hysteria.configPath: /etc/hysteria/proxyforge.yaml
 

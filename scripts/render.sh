@@ -133,14 +133,18 @@ if cfg.get("panel.enabled") == "true":
               file=sys.stderr); sys.exit(2)
     if cfg["panel.port"] == cfg["panel.subPort"]:
         print("invalid: panel.port and panel.subPort must differ", file=sys.stderr); sys.exit(2)
-    wb, sp = cfg["panel.webBasePath"].rstrip("/"), cfg["panel.subPath"].rstrip("/")
-    if cfg["panel.webBasePath"] != wb or cfg["panel.subPath"] != sp:
+    wb_raw, sp_raw = cfg["panel.webBasePath"], cfg["panel.subPath"]
+    # "/" is a valid root webBasePath (3x-ui stores it bare); every other value
+    # must be stored without a trailing slash.
+    wb = "" if wb_raw == "/" else wb_raw.rstrip("/")
+    sp = sp_raw.rstrip("/")
+    if (wb_raw != "/" and wb_raw != wb) or sp_raw != sp:
         print("invalid: panel.webBasePath and panel.subPath must not end with '/' "
               "(3x-ui stores them bare; the template adds the slash)", file=sys.stderr)
         sys.exit(2)
     if wb == sp:
         print("invalid: panel.webBasePath and panel.subPath must differ", file=sys.stderr); sys.exit(2)
-    if sp.startswith(wb + "/") or wb.startswith(sp + "/"):
+    if wb and (sp.startswith(wb + "/") or wb.startswith(sp + "/")):
         print("invalid: panel.webBasePath and panel.subPath must not nest",
               file=sys.stderr); sys.exit(2)
 
@@ -210,6 +214,7 @@ for src in files:
     if unresolved:
         print("unresolved placeholders: " + ", ".join(sorted(unresolved)), file=sys.stderr)
         sys.exit(3)
+    wb_is_root = cfg.get("panel.webBasePath", "") == "/"
     if not panel_on:
         body = strip_block(body, "#PF-PANEL-BEGIN", "#PF-PANEL-END")
         body = strip_block(body, "#PF-PANEL-MAP-BEGIN", "#PF-PANEL-MAP-END")
@@ -218,12 +223,24 @@ for src in files:
     elif not panel_https_on:
         body = strip_block(body, "#PF-PANEL-HTTPS-BEGIN", "#PF-PANEL-HTTPS-END")
         body = strip_block(body, "#PF-PANEL-SNI-BEGIN", "#PF-PANEL-SNI-END")
+    # webBasePath-specific strips
+    if wb_is_root:
+        # cover site: drop hidden panel path (static masquerade takes over /)
+        body = strip_block(body, "#PF-PANEL-BEGIN", "#PF-PANEL-END")
+        # panel domain: drop BASE (444 + webBasePath), keep ROOT (proxy /)
+        body = strip_block(body, "#PF-PANEL-HTTPS-BASE-BEGIN", "#PF-PANEL-HTTPS-BASE-END")
+    else:
+        # normal webBasePath: drop ROOT, keep BASE
+        body = strip_block(body, "#PF-PANEL-HTTPS-ROOT-BEGIN", "#PF-PANEL-HTTPS-ROOT-END")
     if not cdn_on:
         # no CDN subdomain: drop its SNI route so the map stays valid
         body = strip_block(body, "#PF-CDN-SNI-BEGIN", "#PF-CDN-SNI-END")
     if not xhttp_reality_on:
         # no assets subdomain / inbound disabled: drop its SNI route
         body = strip_block(body, "#PF-XHTTP-REALITY-SNI-BEGIN", "#PF-XHTTP-REALITY-SNI-END")
+    if not cfg.get("hysteria.geoipFile"):
+        # no geoip.dat path configured: drop the geoip ACL lines
+        body = strip_block(body, "#PF-HY-GEOIP-BEGIN", "#PF-HY-GEOIP-END")
     dst = pathlib.Path(out_p) / src.relative_to(tpl_p).with_suffix("")
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_text(body, encoding="utf-8")

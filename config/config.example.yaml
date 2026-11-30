@@ -60,6 +60,7 @@ hysteria.portHopping: false
 hysteria.listenPort: 443
 hysteria.sniGuard: disable
 hysteria.masqueradeUrl: https://edge.example.com/
+hysteria.geoipFile: /usr/local/x-ui/bin/geoip.dat  # optional; Xray geoip.dat for geoip:ir blocking
 hysteria.binPath: /usr/local/bin/hysteria
 hysteria.configPath: /etc/hysteria/proxyforge.yaml
 

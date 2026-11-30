@@ -268,7 +268,7 @@ panel_bcrypt_hash() {
 PANEL_BCRYPT=$(panel_bcrypt_hash "$PPASS") || die 3 "cannot generate bcrypt hash (need htpasswd or python3-bcrypt)"
 
 python3 - "$CFG" "$DB" "$KEYS" "$PANEL_BCRYPT" "$PUSER" <<'PY' || die 3 "seeding failed"
-import json, os, re, sqlite3, sys
+import json, os, re, sqlite3, sys, time
 
 cfg_p, db_p, keys_d, panel_bcrypt, panel_user = sys.argv[1:6]
 
@@ -354,6 +354,7 @@ settings = {
     "username":      cfg["panel.username"],
     "password":      cfg["panel.password"],
 }
+    "xrayTemplateConfig": {"routing":{"domainStrategy":"AsIs","rules":[{"inboundTag":["api"],"outboundTag":"api","type":"field"},{"ip":["geoip:private"],"outboundTag":"blocked","type":"field"},{"ip":["geoip:ir"],"outboundTag":"blocked","type":"field"},{"protocol":["bittorrent"],"outboundTag":"blocked","type":"field"}]},"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"action":"block","ip":["geoip:private"]},{"action":"allow"}]},"tag":"direct"},{"protocol":"blackhole","settings":{},"tag":"blocked"}]},
 for k, v in settings.items():
     put(k, v)
 
@@ -402,7 +403,7 @@ def inbound_specs():
                 },
             },
         }
-        specs.append(("proxyforge-reality", int(cfg["port.panelReality"]),
+        specs.append(("proxyforge-reality", int(cfg["port.reality"]),
                       "vless", settings_json, stream, "proxyforge-reality"))
     if cfg.get("panel.inboundXhttp") == "true":
         cdn = cfg.get("domain.cdn", "")
@@ -460,7 +461,7 @@ def inbound_specs():
                     "settings": {
                         "publicKey": key("reality_x25519_assets.pub"),
                         "fingerprint": cfg.get("reality.clientFingerprint", "chrome"),
-                        "spiderX": cfg.get("xhttpReality.spiderX", "/"),
+                        "spiderX": cfg.get("xhttpReality.spiderX", "/docs"),
                         "serverName": "",
                     },
                 },
@@ -474,7 +475,10 @@ def inbound_specs():
                           "vless", settings_json, stream, "proxyforge-xhttp-reality"))
     return specs
 
-created, kept = [], []
+created, kept, seeded = [], [], []
+ccols = cols("clients")   # v3 panels store clients in their own tables
+cicols = cols("client_inbounds")
+now = int(time.time())
 for remark, port, proto, sin, stream, tag in inbound_specs():
     cur.execute("SELECT id FROM inbounds WHERE port=? AND listen=?", (port, "127.0.0.1"))
     row = cur.fetchone()
@@ -482,20 +486,51 @@ for remark, port, proto, sin, stream, tag in inbound_specs():
         cur.execute("SELECT id FROM inbounds WHERE tag=?", (tag,))
         row = cur.fetchone()
     if row is not None:
+        inbound_id = row[0]
         kept.append(f"{remark}:{port}")
-        continue
-    values = {
-        "user_id": 1, "up": 0, "down": 0, "total": 0,
-        "remark": remark, "enable": 1, "expiry_time": 0,
-        "listen": "127.0.0.1", "port": port, "protocol": proto,
-        "settings": json.dumps(sin, separators=(",", ":")),
-        "stream_settings": json.dumps(stream, separators=(",", ":")),
-        "tag": tag, "sniffing": json.dumps({"enabled": False}, separators=(",", ":")),
-    }
-    use = {k: v for k, v in values.items() if k in icols}
-    cur.execute("INSERT INTO inbounds (%s) VALUES (%s)"
-                % (",".join(use), ",".join("?" * len(use))), tuple(use.values()))
-    created.append(f"{remark}:{port}")
+    else:
+        values = {
+            "user_id": 1, "up": 0, "down": 0, "total": 0,
+            "remark": remark, "enable": 1, "expiry_time": 0,
+            "listen": "127.0.0.1", "port": port, "protocol": proto,
+            "settings": json.dumps(sin, separators=(",", ":")),
+            "stream_settings": json.dumps(stream, separators=(",", ":")),
+            "tag": tag, "sniffing": json.dumps({"enabled": False}, separators=(",", ":")),
+        }
+        use = {k: v for k, v in values.items() if k in icols}
+        cur.execute("INSERT INTO inbounds (%s) VALUES (%s)"
+                    % (",".join(use), ",".join("?" * len(use))), tuple(use.values()))
+        inbound_id = cur.lastrowid
+        created.append(f"{remark}:{port}")
+    # --- seed clients + client_inbounds so the panel does not raise
+    #     "inbound N: record not found" when editing/refreshing the client.
+    #     One client row per inbound email; linked to its inbound id.
+    if ccols and cicols:
+        cl = (sin.get("clients") or [{}])[0]
+        cemail = cl.get("email")
+        cuuid = cl.get("id")
+        cflow = cl.get("flow", "")
+        if cemail and cuuid:
+            cur.execute("SELECT id FROM clients WHERE email=?", (cemail,))
+            crow = cur.fetchone()
+            if crow is None:
+                cvals = {"email": cemail, "sub_id": cuuid, "uuid": cuuid,
+                         "flow": cflow, "security": "", "total_gb": 0,
+                         "expiry_time": 0, "enable": 1,
+                         "created_at": now, "updated_at": now}
+                cuse = {k: v for k, v in cvals.items() if k in ccols}
+                cur.execute("INSERT INTO clients (%s) VALUES (%s)"
+                            % (",".join(cuse), ",".join("?" * len(cuse))),
+                            tuple(cuse.values()))
+                client_id = cur.lastrowid
+            else:
+                client_id = crow[0]
+            civals = {"client_id": client_id, "inbound_id": inbound_id,
+                      "flow_override": cflow, "created_at": now}
+            civ = {k: v for k, v in civals.items() if k in cicols}
+            cur.execute("INSERT OR IGNORE INTO client_inbounds (%s) VALUES (%s)"
+                        % (",".join(civ), ",".join("?" * len(civ))), tuple(civ.values()))
+            seeded.append(f"{cemail}->inbound{inbound_id}")
 
 db.commit()
 
@@ -510,6 +545,7 @@ print("settings : webListen=%s subListen=%s webPort=%s subPort=%s base=%s sub=%s
          get("webBasePath"), get("subPath")))
 print("subURI   : %s" % get("subURI"))
 print("inbounds : created=[%s] kept=[%s]" % (",".join(created), ",".join(kept)))
+print("clients  : seeded=[%s]" % (",".join(seeded)))
 for r in cur.execute("SELECT remark,listen,port FROM inbounds ORDER BY port"):
     print("  - %s %s:%s" % (r["remark"], r["listen"], r["port"]))
 db.close()

@@ -55,7 +55,14 @@ quic:
 # Client-declared bandwidth is trusted by default; the ACL below blocks the
 # obvious internal ranges so the node cannot be used to reach its own network.
 acl:
+#PF-HY-GEOIP-BEGIN
+  # Optional: block the host country (geoip:ir) using the Xray geoip.dat.
+  geoip: {{ hysteria.geoipFile }}
+#PF-HY-GEOIP-END
   inline:
+#PF-HY-GEOIP-BEGIN
+    - reject(geoip:ir)
+#PF-HY-GEOIP-END
     - reject(127.0.0.0/8)
     - reject(10.0.0.0/8)
     - reject(172.16.0.0/12)

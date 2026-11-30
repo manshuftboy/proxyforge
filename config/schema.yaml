@@ -20,7 +20,6 @@ edge.acmeEmail: string required ^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$
 port.reality: int required ^[0-9]{4,5}$
 port.masq: int required ^[0-9]{4,5}$
 port.xhttp: int required ^[0-9]{4,5}$
-port.panelReality: int required ^[0-9]{4,5}$
 port.xhttpReality: int optional ^[0-9]{4,5}$
 
 # --- reality ----------------------------------------------------------------
@@ -32,7 +31,7 @@ reality.minClientVer: string required ^[0-9]+\.[0-9]+\.[0-9]+$
 reality.publicKey: string required ^[A-Za-z0-9_-]{43}=?$
 
 # --- xhttp ------------------------------------------------------------------
-xhttp.path: string required ^/[A-Za-z0-9._~/-]{4,64}$
+xhttp.path: string required ^/[A-Za-z0-9._~/-]{0,64}$
 xhttp.mode: enum:packet-up,stream-up,stream-one required
 # Origin-terminated TLS: the Xray XHTTP inbound presents its own valid cert for
 # domain.cdn. bootstrap.sh/edge issues it and writes these paths. When domain.cdn
@@ -41,12 +40,13 @@ xhttp.certFile: string required ^/[A-Za-z0-9._/-]+$
 xhttp.keyFile: string required ^/[A-Za-z0-9._/-]+$
 
 # --- xhttp over reality (assets domain, no CDN cert) ------------------------
-xhttpReality.path: string optional ^/[A-Za-z0-9._~/-]{1,64}$
+xhttpReality.path: string optional ^/[A-Za-z0-9._~/-]{0,64}$
 xhttpReality.mode: enum:auto,packet-up,stream-up,stream-one optional
 xhttpReality.spiderX: string optional ^/[A-Za-z0-9._~/-]{0,64}$
 
 # --- hysteria ---------------------------------------------------------------
 hysteria.obfs: enum:none,salamander,gecko required
+hysteria.geoipFile: string optional ^(/[A-Za-z0-9._-]+)+$
 hysteria.portHopping: bool required
 hysteria.listenPort: int required ^[0-9]{2,5}$
 hysteria.sniGuard: enum:disable,dns-san,strict required
@@ -78,7 +78,7 @@ subscription.baseUrl: string required ^https://[A-Za-z0-9.-]+(/[A-Za-z0-9._~/-]*
 # Comma-separated customer/client names; each gets an identical bundle (same uuid).
 subscription.clients: string optional ^[A-Za-z0-9_,-]{1,120}$
 # Secret path segment guarding the subscription endpoint; bootstrap.sh generates it.
-subscription.auth: string optional ^[A-Za-z0-9._/=-]{4,64}$
+subscription.auth: string optional ^[A-Za-z0-9._/=-]{0,64}$
 
 # --- panel (3x-ui, v2) ------------------------------------------------------
 # The panel and its subscription server are LOOPBACK ONLY: nginx edge remains
@@ -88,14 +88,14 @@ panel.enabled: bool required
 panel.domain: string optional ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$
 panel.bind: string required ^127\.0\.0\.1$
 panel.port: int required ^[0-9]{4,5}$
-panel.webBasePath: string required ^/[A-Za-z0-9._~/-]{4,64}$
+panel.webBasePath: string required ^/[A-Za-z0-9._~/-]{0,64}$
 panel.username: string required ^[A-Za-z0-9._-]{3,32}$
 panel.password: string required ^[A-Za-z0-9._-]{12,64}$
 panel.dbPath: string required ^/[A-Za-z0-9._/-]+$
 panel.binPath: string required ^/[A-Za-z0-9._/-]+$
 panel.subBind: string required ^127\.0\.0\.1$
 panel.subPort: int required ^[0-9]{4,5}$
-panel.subPath: string required ^/[A-Za-z0-9._~/-]{4,64}$
+panel.subPath: string required ^/[A-Za-z0-9._~/-]{0,64}$
 # Inbounds the panel is expected to own; loopback TCP for reality/xhttp, UDP for hysteria.
 panel.inboundReality: bool required
 panel.inboundXhttp: bool required

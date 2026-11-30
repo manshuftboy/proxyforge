@@ -9,6 +9,7 @@ domain.main: string required ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]
 domain.proxy: string required ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$
 domain.panel: string optional ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$
 domain.cdn: string optional ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$
+domain.assets: string optional ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$
 domain.sub: string optional ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$
 
 # --- edge -------------------------------------------------------------------
@@ -19,6 +20,7 @@ edge.acmeEmail: string required ^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$
 port.reality: int required ^[0-9]{4,5}$
 port.masq: int required ^[0-9]{4,5}$
 port.xhttp: int required ^[0-9]{4,5}$
+port.xhttpReality: int optional ^[0-9]{4,5}$
 
 # --- reality ----------------------------------------------------------------
 reality.destMode: enum:selfsteal,remote required
@@ -35,6 +37,11 @@ xhttp.mode: enum:packet-up,stream-up,stream-one required
 # is empty (XHTTP disabled) the template is dropped before it is rendered.
 xhttp.certFile: string required ^/[A-Za-z0-9._/-]+$
 xhttp.keyFile: string required ^/[A-Za-z0-9._/-]+$
+
+# --- xhttp over reality (assets domain, no CDN cert) ------------------------
+xhttpReality.path: string optional ^/[A-Za-z0-9._~/-]{1,64}$
+xhttpReality.mode: enum:auto,packet-up,stream-up,stream-one optional
+xhttpReality.spiderX: string optional ^/[A-Za-z0-9._~/-]{0,64}$
 
 # --- hysteria ---------------------------------------------------------------
 hysteria.obfs: enum:none,salamander,gecko required
@@ -90,6 +97,7 @@ panel.subPath: string required ^/[A-Za-z0-9._~/-]{4,64}$
 # Inbounds the panel is expected to own; loopback TCP for reality/xhttp, UDP for hysteria.
 panel.inboundReality: bool required
 panel.inboundXhttp: bool required
+panel.inboundXhttpReality: bool optional
 panel.inboundHysteria: bool required
 
 # --- paths ------------------------------------------------------------------

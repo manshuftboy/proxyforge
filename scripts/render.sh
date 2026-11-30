@@ -189,6 +189,11 @@ panel_https_on = panel_on and cfg["panel.domain"] != cfg["domain.proxy"]
 panel_sni_on = panel_on and cfg["panel.domain"] != cfg["domain.proxy"]
 # cdn bridge: only when domain.cdn is non-empty
 cdn_on = bool(cfg.get("domain.cdn"))
+# xhttp-reality bridge: only when domain.assets set and inbound enabled
+cfg.setdefault("domain.assets", "")
+cfg.setdefault("port.xhttpReality", "")
+xhttp_reality_on = (cfg.get("panel.inboundXhttpReality") == "true"
+                    and bool(cfg.get("domain.assets")))
 written = 0
 for src in files:
     # skip CDN-specific template entirely when XHTTP is disabled
@@ -216,6 +221,9 @@ for src in files:
     if not cdn_on:
         # no CDN subdomain: drop its SNI route so the map stays valid
         body = strip_block(body, "#PF-CDN-SNI-BEGIN", "#PF-CDN-SNI-END")
+    if not xhttp_reality_on:
+        # no assets subdomain / inbound disabled: drop its SNI route
+        body = strip_block(body, "#PF-XHTTP-REALITY-SNI-BEGIN", "#PF-XHTTP-REALITY-SNI-END")
     dst = pathlib.Path(out_p) / src.relative_to(tpl_p).with_suffix("")
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_text(body, encoding="utf-8")

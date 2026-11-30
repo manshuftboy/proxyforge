@@ -6,6 +6,7 @@
 #
 #   SNI == {{ domain.proxy }}  -> Xray REALITY on loopback
 #   SNI == {{ domain.cdn }}    -> Xray XHTTP on loopback (Origin-terminated TLS)
+#   SNI == {{ domain.assets }} -> Xray XHTTP+REALITY on loopback (REALITY handshake)
 #   anything else / no SNI     -> masquerade backend on loopback (fail-closed)
 #
 # Nothing here decrypts, terminates or inspects TLS: ssl_preread only reads the
@@ -21,6 +22,9 @@ map $ssl_preread_server_name $pf_edge_upstream {
     #PF-CDN-SNI-BEGIN
     {{ domain.cdn }}      127.0.0.1:{{ port.xhttp }};
     #PF-CDN-SNI-END
+    #PF-XHTTP-REALITY-SNI-BEGIN
+    {{ domain.assets }}    127.0.0.1:{{ port.xhttpReality }};
+    #PF-XHTTP-REALITY-SNI-END
 }
 
 # Known SNI: route to the right loopback backend via the map above.

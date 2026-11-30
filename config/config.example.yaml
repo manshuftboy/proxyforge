@@ -13,6 +13,9 @@ domain.panel: panel.example.com
 # Separate subdomain for the CDN bridge / XHTTP (Origin-terminated TLS).
 # Optional: empty disables XHTTP entirely.
 domain.cdn: cdn.example.com
+# Separate subdomain for XHTTP over REALITY (assets domain, no CDN cert).
+# Optional: empty disables the XHTTP+REALITY inbound entirely.
+domain.assets: assets.example.com
 # Optional subscription subdomain; defaults to domain.panel.
 domain.sub: ""
 
@@ -24,6 +27,7 @@ edge.acmeEmail: admin@example.com
 port.reality: 9443
 port.masq: 8443
 port.xhttp: 9444
+port.xhttpReality: 9446
 
 # --- reality ---------------------------------------------------------------
 # selfsteal = dest is your own masquerade backend on loopback.
@@ -43,6 +47,11 @@ xhttp.mode: packet-up
 # When domain.cdn is empty (XHTTP disabled) these are left empty.
 xhttp.certFile: /etc/letsencrypt/live/cdn.example.com/fullchain.pem
 xhttp.keyFile: /etc/letsencrypt/live/cdn.example.com/privkey.pem
+
+# --- xhttp over reality (assets domain, no CDN cert) ------------------------
+xhttpReality.path: /change-me-xh-r
+xhttpReality.mode: auto
+xhttpReality.spiderX: /change-me-xh-r
 
 # --- hysteria2 (UDP 443) ---------------------------------------------------
 hysteria.obfs: salamander
@@ -106,6 +115,7 @@ panel.subPath: /change-me-sub-4a9e
 # optional Hysteria2 on hysteria.listenPort (UDP).
 panel.inboundReality: true
 panel.inboundXhttp: true
+panel.inboundXhttpReality: true
 panel.inboundHysteria: false
 
 # --- paths -----------------------------------------------------------------

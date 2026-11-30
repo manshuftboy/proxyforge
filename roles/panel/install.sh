@@ -431,6 +431,45 @@ def inbound_specs():
             }
             specs.append(("proxyforge-xhttp", int(cfg["port.xhttp"]),
                           "vless", settings_json, stream, "proxyforge-xhttp"))
+    if cfg.get("panel.inboundXhttpReality") == "true":
+        assets = cfg.get("domain.assets", "")
+        if assets:
+            # XHTTP over REALITY on its own domain (no CDN cert needed: the
+            # REALITY handshake provides transport security). externalProxy +
+            # realitySettings.settings are REQUIRED so the panel emits a full
+            # vless:// link (public addr:443, pbk, fp, spx) instead of
+            # @localhost:<port> with no publicKey.
+            settings_json = {
+                "clients": [{"id": uuid, "email": f"{email_base}-xhttp-reality"}],
+                "decryption": "none",
+            }
+            stream = {
+                "network": "xhttp",
+                "security": "reality",
+                "externalProxy": [{"forceTls": "tls", "dest": assets,
+                                   "port": 443, "remark": ""}],
+                "realitySettings": {
+                    "show": False,
+                    "xver": 0,
+                    "dest": cfg["reality.dest"],
+                    "serverNames": [assets],
+                    "privateKey": key("reality_x25519_assets.priv"),
+                    "shortIds": [key("reality_assets.shortid")],
+                    "settings": {
+                        "publicKey": key("reality_x25519_assets.pub"),
+                        "fingerprint": cfg.get("reality.clientFingerprint", "chrome"),
+                        "spiderX": cfg.get("xhttpReality.spiderX", "/"),
+                        "serverName": "",
+                    },
+                },
+                "xhttpSettings": {
+                    "path": cfg.get("xhttpReality.path", "/"),
+                    "mode": cfg.get("xhttpReality.mode", "auto"),
+                    "host": assets,
+                },
+            }
+            specs.append(("proxyforge-xhttp-reality", int(cfg["port.xhttpReality"]),
+                          "vless", settings_json, stream, "proxyforge-xhttp-reality"))
     return specs
 
 created, kept = [], []

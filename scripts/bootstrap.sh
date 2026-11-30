@@ -152,6 +152,7 @@ ask EDGE_ACME_EMAIL  'ACME contact email'               "admin@$DOMAIN_MAIN"
 printf -- '\n-- ports --\n'
 ask EDGE_LISTEN_PORT 'Public TCP port owned by edge'    '443'
 ask PORT_REALITY     'Loopback port for Xray REALITY'   '9443'
+ask PORT_PANEL_REALITY 'Loopback port for panel REALITY (non-conflicting)' '19443'
 ask PORT_MASQ        'Loopback port for nginx masquerade' '8443'
 ask PORT_XHTTP       'Loopback port for XHTTP'          '9444'
 
@@ -209,9 +210,11 @@ if [ -n "$DOMAIN_CDN" ] && { [ "$DOMAIN_CDN" = "$DOMAIN_MAIN" ] || [ "$DOMAIN_CD
   bad "domain.cdn must be distinct from main/proxy/panel"
 fi
 if [ "$PORT_REALITY" = "$PORT_MASQ" ]; then bad "port.reality and port.masq collide"; fi
+if [ "$PORT_PANEL_REALITY" = "$PORT_MASQ" ]; then bad "port.panelReality and port.masq collide"; fi
 if [ "$PORT_XHTTP" = "$PORT_REALITY" ]; then bad "port.xhttp and port.reality collide"; fi
+if [ "$PORT_XHTTP" = "$PORT_PANEL_REALITY" ]; then bad "port.xhttp and port.panelReality collide"; fi
 if [ "$PORT_XHTTP" = "$PORT_MASQ" ]; then bad "port.xhttp and port.masq collide"; fi
-if [ "$EDGE_LISTEN_PORT" = "$PORT_REALITY" ] || [ "$EDGE_LISTEN_PORT" = "$PORT_MASQ" ]; then
+if [ "$EDGE_LISTEN_PORT" = "$PORT_REALITY" ] || [ "$EDGE_LISTEN_PORT" = "$PORT_PANEL_REALITY" ] || [ "$EDGE_LISTEN_PORT" = "$PORT_MASQ" ]; then
   bad "edge port must not equal a loopback port"
 fi
 if [ "$PANEL_PORT" = "$PANEL_SUBPORT" ]; then
@@ -323,12 +326,14 @@ edge.acmeEmail: $EDGE_ACME_EMAIL
 port.reality: $PORT_REALITY
 port.masq: $PORT_MASQ
 port.xhttp: $PORT_XHTTP
+port.panelReality: $PORT_PANEL_REALITY
 
 reality.destMode: $REALITY_DEST_MODE
 reality.dest: $REALITY_DEST
 reality.shortId: $REALITY_SHORTID
 reality.clientFingerprint: $REALITY_FP
 reality.minClientVer: 26.3.27
+reality.publicKey: $REALITY_PUB
 
 xhttp.path: $XHTTP_PATH
 xhttp.mode: packet-up

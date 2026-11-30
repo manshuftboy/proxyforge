@@ -402,7 +402,7 @@ def inbound_specs():
                 },
             },
         }
-        specs.append(("proxyforge-reality", int(cfg["port.reality"]),
+        specs.append(("proxyforge-reality", int(cfg["port.panelReality"]),
                       "vless", settings_json, stream, "proxyforge-reality"))
     if cfg.get("panel.inboundXhttp") == "true":
         cdn = cfg.get("domain.cdn", "")

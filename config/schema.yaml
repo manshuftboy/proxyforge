@@ -20,6 +20,7 @@ edge.acmeEmail: string required ^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$
 port.reality: int required ^[0-9]{4,5}$
 port.masq: int required ^[0-9]{4,5}$
 port.xhttp: int required ^[0-9]{4,5}$
+port.panelReality: int required ^[0-9]{4,5}$
 port.xhttpReality: int optional ^[0-9]{4,5}$
 
 # --- reality ----------------------------------------------------------------
@@ -28,6 +29,7 @@ reality.dest: string required ^[a-z0-9.:\[\]-]+$
 reality.shortId: string required ^([0-9a-f]{2}){0,8}$
 reality.clientFingerprint: enum:chrome,firefox,safari,ios,android,edge,random required
 reality.minClientVer: string required ^[0-9]+\.[0-9]+\.[0-9]+$
+reality.publicKey: string required ^[A-Za-z0-9_-]{43}=?$
 
 # --- xhttp ------------------------------------------------------------------
 xhttp.path: string required ^/[A-Za-z0-9._~/-]{4,64}$

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# proxyforge — one-line installer (v3)
+# proxyforge — one-line installer (v4.0.0)
 # Fresh Ubuntu VPS -> working stack: nginx edge on 443, 3x-ui panel behind it,
 # Hysteria2, botguard, then verification. Three questions, no other prompts.
 #

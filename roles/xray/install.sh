@@ -46,6 +46,7 @@ die() { local rc=$1; shift; err "$*"; exit "$rc"; }
 cfg_get() { awk -v k="$1" -F': *' '$1==k{sub(/^[^:]*:[ ]*/,""); sub(/[ ]+#.*$/,""); gsub(/^"|"$/,""); print; exit}' "$CFG"; }
 
 DOMAIN_PROXY=$(cfg_get domain.proxy)
+DOMAIN_CDN=$(cfg_get domain.cdn)
 PORT_REALITY=$(cfg_get port.reality)
 PORT_XHTTP=$(cfg_get port.xhttp)
 REALITY_DEST=$(cfg_get reality.dest)
@@ -87,10 +88,20 @@ for f in "$CONF_BASE" "$CONF_R" "$CONF_X" "$BUILD/systemd/xray-proxyforge.servic
 done
 
 # ------------------------------------------------------------ assemble config
-python3 - "$CONF_BASE" "$CONF_R" "$CONF_X" "$OUT" "$KEYFILE" "$DOMAIN_PROXY" <<'PY' || exit $?
+DOMAIN_CDN=$(cfg_get domain.cdn)
+XHTTP_CERT=$(cfg_get xhttp.certFile)
+XHTTP_KEY=$(cfg_get xhttp.keyFile)
+# xhttp inbound is optional: when domain.cdn is empty the renderer omits it
+for f in "$CONF_BASE" "$CONF_R" "$BUILD/systemd/xray-proxyforge.service"; do
+  [ -f "$f" ] || die 2 "missing rendered $(basename "$f")"
+done
+if [ -n "$DOMAIN_CDN" ] && [ ! -f "$CONF_X" ]; then
+  die 2 "missing rendered $(basename "$CONF_X") (domain.cdn is set but the inbound was not rendered)"
+fi
+python3 - "$CONF_BASE" "$CONF_R" "$CONF_X" "$OUT" "$KEYFILE" "$DOMAIN_PROXY" "$DOMAIN_CDN" "$XHTTP_CERT" "$XHTTP_KEY" <<'PY' || exit $?
 import json, pathlib, re, sys
 
-base_p, reality_p, xhttp_p, out_p, key_p = sys.argv[1:6]
+base_p, reality_p, xhttp_p, out_p, key_p, domain_proxy, domain_cdn, xhttp_cert, xhttp_key = sys.argv[1:10]
 
 marker = "@@REALITY_PRIVATE_KEY@@"
 key = pathlib.Path(key_p).read_text(encoding="utf-8").strip() if pathlib.Path(key_p).exists() else ""
@@ -102,11 +113,21 @@ if not key:
     sys.exit(4)
 reality = reality.replace(marker, key)
 
-for name, text in (("reality", reality), ("xhttp", pathlib.Path(xhttp_p).read_text(encoding="utf-8"))):
+# xhttp is optional: only include when domain.cdn is set AND cert/key exist
+xhttp_text = ""
+if domain_cdn and pathlib.Path(xhttp_cert).exists() and pathlib.Path(xhttp_key).exists():
+    xhttp_text = pathlib.Path(xhttp_p).read_text(encoding="utf-8")
     try:
-        json.loads(text)
+        json.loads(xhttp_text)
     except json.JSONDecodeError as e:
-        sys.exit(f"{name} inbound is not valid JSON: {e}")
+        sys.exit(f"xhttp inbound is not valid JSON: {e}")
+
+for name, text in (("reality", reality), ("xhttp", xhttp_text)):
+    if text:
+        try:
+            json.loads(text)
+        except json.JSONDecodeError as e:
+            sys.exit(f"{name} inbound is not valid JSON: {e}")
 
 base = pathlib.Path(base_p).read_text(encoding="utf-8")
 # keep the explanatory comment lines as a header; JSON body is assembled below
@@ -115,11 +136,15 @@ while body_lines and body_lines[0].lstrip().startswith("#"):
     header.append(body_lines.pop(0))
 body = "\n".join(body_lines)
 
-for name, text in (("@@INBOUND_REALITY@@", reality), ("@@INBOUND_XHTTP@@", pathlib.Path(xhttp_p).read_text(encoding="utf-8"))):
-    if name not in body:
-        sys.exit(f"config template: marker {name} not found")
-    indented = "\n".join("    " + line for line in text.strip().splitlines())
-    body = body.replace(name, indented)
+if "@@INBOUNDS@@" not in body:
+    sys.exit("config template: marker @@INBOUNDS@@ not found")
+
+inbounds = [reality]
+if xhttp_text:
+    inbounds.append(xhttp_text)
+
+indented = ",\n".join("\n".join("    " + line for line in t.strip().splitlines()) for t in inbounds)
+body = body.replace("@@INBOUNDS@@", indented)
 
 cfg = json.loads(body)          # raises if the assembly is broken
 out_text = "\n".join(header) + "\n" + json.dumps(cfg, indent=2) + "\n"
@@ -140,7 +165,7 @@ if rs.get("network") != "raw":           problems.append("reality: network must 
 if rs.get("security") != "reality":      problems.append("reality: security must be reality")
 if r["settings"]["clients"][0].get("flow") != "xtls-rprx-vision":
     problems.append("reality: flow must be xtls-rprx-vision")
-if rr.get("serverNames") != [sys.argv[6]]:
+if rr.get("serverNames") != [domain_proxy]:
     problems.append(f"reality: serverNames must equal domain.proxy (got {rr.get('serverNames')})")
 if rr.get("privateKey") != key or not rr.get("privateKey"):
     problems.append("reality: privateKey missing or does not match the key file")
@@ -151,19 +176,23 @@ if rr.get("show") is not False:
 if len(key) < 43:
     problems.append(f"reality: privateKey looks wrong ({len(key)} chars)")
 
-x = next(i for i in cfg["inbounds"] if i["tag"] == "xhttp-in")
-xs = x["streamSettings"]
-if xs.get("network") != "xhttp":         problems.append("xhttp: network must be xhttp")
-if xs.get("security") != "none":         problems.append("xhttp: security must be none (TLS ends at the proxy)")
-if not xs["xhttpSettings"].get("path", "").startswith("/"):
-    problems.append("xhttp: path must start with /")
+# xhttp contract only when present
+if xhttp_text:
+    x = next(i for i in cfg["inbounds"] if i["tag"] == "xhttp-in")
+    xs = x["streamSettings"]
+    if xs.get("network") != "xhttp":         problems.append("xhttp: network must be xhttp")
+    if xs.get("security") != "tls":          problems.append("xhttp: security must be tls (Origin-terminated TLS)")
+    if not xs.get("tlsSettings"):            problems.append("xhttp: tlsSettings missing")
+    if not xs["tlsSettings"].get("certificates"): problems.append("xhttp: certificates missing in tlsSettings")
+    if not xs["xhttpSettings"].get("path", "").startswith("/"):
+        problems.append("xhttp: path must start with /")
 
 text = pathlib.Path(out_p).read_text(encoding="utf-8")
 if "@@" in text:
     problems.append("unresolved marker left in the assembled config")
 # a route CIDR like 10.0.0.0/8 contains "0.0.0.0" as a substring: only flag an
 # actual listen binding to the wildcard address
-if re.search(r'["\']listen["\']\s*:\s*["\']0\.0\.0\.0["\']', text):
+if re.search(r'[\"\']listen[\"\']\s*:\s*[\"\']0\.0\.0\.0[\"\']', text):
     problems.append("config listens on 0.0.0.0: this instance must stay on loopback")
 
 if problems:

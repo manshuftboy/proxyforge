@@ -51,13 +51,18 @@ X_PATH=$(cfg_get xhttp.path)
 X_MODE=$(cfg_get xhttp.mode)
 P_R=$(cfg_get port.reality)
 P_X=$(cfg_get port.xhttp)
+P_XR=$(cfg_get port.xhttpReality)
+DOMAIN_ASSETS=$(cfg_get domain.assets)
+XR_PATH=$(cfg_get xhttpReality.path)
+XR_MODE=$(cfg_get xhttpReality.mode)
+XR_SPX=$(cfg_get xhttpReality.spiderX)
 H_PORT=$(cfg_get hysteria.listenPort)
 H_OBFS=$(cfg_get hysteria.obfs)
 H_SNIGUARD=$(cfg_get hysteria.sniGuard)
 CTRY=$(cfg_get tls.minVersion)
 KS=$(cfg_get keys.dir)
 
-for v in TITLE BASE DOMAIN_PROXY DOMAIN_CDN R_SHORTID R_FP R_MINVER X_PATH X_MODE P_R P_X H_PORT H_OBFS H_SNIGUARD CTRY KS; do
+for v in TITLE BASE DOMAIN_PROXY R_SHORTID R_FP R_MINVER X_PATH X_MODE P_R P_X H_PORT H_OBFS H_SNIGUARD CTRY KS; do
   [ -n "${!v}" ] || die 2 "config is missing a value for $v"
 done
 case $KS in /*) KABS=$KS ;; *) KABS=$ROOT/$KS ;; esac
@@ -72,6 +77,11 @@ base=$BASE
 clients=$CLIENTS
 domain_proxy=$DOMAIN_PROXY
 domain_cdn=$DOMAIN_CDN
+domain_assets=$DOMAIN_ASSETS
+port_xr=$P_XR
+xr_path=$XR_PATH
+xr_mode=$XR_MODE
+xr_spx=$XR_SPX
 domain_main=$DOMAIN_MAIN
 port_reality=$P_R
 port_xhttp=$P_X
@@ -87,6 +97,8 @@ xhttp_mode=$X_MODE
 uuid=$(cfg_get xray.uuid)
 edge_port=$(cfg_get edge.listenPort)
 pub=$(tr -d '\n' < "$KABS/reality_x25519.pub" 2>/dev/null || true)
+pub_assets=$(tr -d '\n' < "$KABS/reality_x25519_assets.pub" 2>/dev/null || true)
+shortid_assets=$(tr -d '\n' < "$KABS/reality_assets.shortid" 2>/dev/null || true)
 hpw=$(tr -d '\n' < "$KABS/hysteria.pass" 2>/dev/null || true)
 hobfs=$(tr -d '\n' < "$KABS/hysteria.obfs" 2>/dev/null || true)
 subauth=$SUBAUTH
@@ -123,18 +135,38 @@ reality_link = "vless://%s@%s?%s#%s" % (
     "&".join("%s=%s" % (k, enc(v)) for k, v in reality_params.items()),
     enc(m["title"] + "-reality"))
 
-# --- XHTTP-CDN on its own port (127.0.0.1-inbound, public CDN subdomain) -----
-x_params = {
-    "security": "reality", "encryption": "none", "pbk": m["pub"],
-    "headerType": "none", "fp": m["reality_fp"], "type": "xhttp",
-    "mode": m["xhttp_mode"], "path": m["xhttp_path"], "serviceName": m["xhttp_path"],
-    "host": m["domain_cdn"], "sni": m["domain_cdn"], "flow": "xtls-rprx-vision",
-    "sid": m["reality_shortid"]}
-x_addr = enc(m["domain_cdn"]) + ":" + str(m["port_xhttp"])
-x_link = "vless://%s@%s?%s#%s" % (
-    m["uuid"], x_addr,
-    "&".join("%s=%s" % (k, enc(v)) for k, v in x_params.items()),
-    enc(m["title"] + "-xhttp"))
+# --- XHTTP-CDN (Origin-terminated TLS on domain.cdn, no flow, type=xhttp) --
+# Present only when domain.cdn is non-empty (XHTTP enabled).
+x_link = ""
+if m.get("domain_cdn"):
+    x_params = {
+        "security": "tls", "encryption": "none",
+        "headerType": "none", "fp": m["reality_fp"], "type": "xhttp",
+        "mode": m["xhttp_mode"], "path": m["xhttp_path"], "serviceName": m["xhttp_path"],
+        "host": m["domain_cdn"], "sni": m["domain_cdn"]}
+    x_addr = enc(m["domain_cdn"]) + ":" + str(m["edge_port"])
+    x_link = "vless://%s@%s?%s#%s" % (
+        m["uuid"], x_addr,
+        "&".join("%s=%s" % (k, enc(v)) for k, v in x_params.items()),
+        enc(m["title"] + "-xhttp"))
+
+# --- XHTTP+REALITY (assets domain, REALITY handshake, type=xhttp) -----------
+# Present only when domain.assets + its keypair are set. Public entry is the
+# edge port (443) exactly like the other inbounds; nginx SNI-routes to xray.
+xr_link = ""
+if m.get("domain_assets") and m.get("pub_assets"):
+    xr_params = {
+        "security": "reality", "encryption": "none", "type": "xhttp",
+        "pbk": m["pub_assets"], "fp": m["reality_fp"],
+        "sid": m.get("shortid_assets", ""),
+        "sni": m["domain_assets"], "host": m["domain_assets"],
+        "path": m.get("xr_path") or "/", "mode": m.get("xr_mode") or "auto",
+        "spx": m.get("xr_spx") or "/"}
+    xr_addr = enc(m["domain_assets"]) + ":" + str(m["edge_port"])
+    xr_link = "vless://%s@%s?%s#%s" % (
+        m["uuid"], xr_addr,
+        "&".join("%s=%s" % (k, enc(v)) for k, v in xr_params.items() if v != ""),
+        enc(m["title"] + "-xhttp-reality"))
 
 # --- Hysteria2 (UDP) ----------------------------------------------------------
 hy = "hysteria2://%s@%s:%s?sni=%s&insecure=1" % (
@@ -143,7 +175,12 @@ if m["h_obfs"] != "none":
     hy += "&obfs=salamander&obfs-password=%s" % enc(m["hobfs"])
 hy += "#%s" % enc(m["title"] + "-hy2")
 
-links = [reality_link, x_link, hy]
+links = [reality_link]
+if x_link:
+    links.append(x_link)
+if xr_link:
+    links.append(xr_link)
+links.append(hy)
 if not m.get("pub") or not m.get("hpw"):
     print("error: keys/reality_x25519.pub and keys/hysteria.pass are required", file=sys.stderr)
     sys.exit(3)

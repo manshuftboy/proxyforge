@@ -253,10 +253,24 @@ else
 fi
 
 # ------------------------------------------------------- seed settings + inbounds
-python3 - "$CFG" "$DB" "$KEYS" <<'PY' || die 3 "seeding failed"
-import json, os, re, sqlite3, sys
+# Generate bcrypt hash for 3x-ui login (users table stores bcrypt hash)
+panel_bcrypt_hash() {
+  local pw=$1
+  if command -v htpasswd >/dev/null 2>&1; then
+    htpasswd -bnBC 10 "" "$pw" | tr -d ':\n' | sed 's/^\$2y\$/\$2b\$/'  # Go bcrypt accepts $2b$
+  elif python3 -c 'import bcrypt' 2>/dev/null; then
+    python3 -c 'import bcrypt,sys; print(bcrypt.hashpw(sys.argv[1].encode(), bcrypt.gensalt(rounds=10)).decode())' "$pw"
+  else
+    return 1
+  fi
+}
 
-cfg_p, db_p, keys_d = sys.argv[1:4]
+PANEL_BCRYPT=$(panel_bcrypt_hash "$PPASS") || die 3 "cannot generate bcrypt hash (need htpasswd or python3-bcrypt)"
+
+python3 - "$CFG" "$DB" "$KEYS" "$PANEL_BCRYPT" "$PUSER" <<'PY' || die 3 "seeding failed"
+import json, os, re, sqlite3, sys, time
+
+cfg_p, db_p, keys_d, panel_bcrypt, panel_user = sys.argv[1:6]
 
 def flat(path):
     d = {}
@@ -285,15 +299,19 @@ cur = db.cursor()
 
 # 3x-ui may already own these tables; create only if absent (test-friendly).
 cur.execute("""CREATE TABLE IF NOT EXISTS settings (
-                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                 key TEXT UNIQUE, value TEXT)""")
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                key TEXT UNIQUE, value TEXT)""")
 cur.execute("""CREATE TABLE IF NOT EXISTS inbounds (
-                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                 user_id INTEGER, up INTEGER DEFAULT 0, down INTEGER DEFAULT 0,
-                 total INTEGER DEFAULT 0, remark TEXT, enable INTEGER DEFAULT 1,
-                 expiry_time INTEGER DEFAULT 0, listen TEXT, port INTEGER,
-                 protocol TEXT, settings TEXT, stream_settings TEXT,
-                 tag TEXT, sniffing TEXT)""")
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER, up INTEGER DEFAULT 0, down INTEGER DEFAULT 0,
+                total INTEGER DEFAULT 0, remark TEXT, enable INTEGER DEFAULT 1,
+                expiry_time INTEGER DEFAULT 0, listen TEXT, port INTEGER,
+                protocol TEXT, settings TEXT, stream_settings TEXT,
+                tag TEXT, sniffing TEXT)""")
+# users table: 3x-ui reads login credentials from here (bcrypt password hash)
+cur.execute("""CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT UNIQUE, password TEXT)""")
 db.commit()
 
 def cols(table):
@@ -331,11 +349,23 @@ settings = {
     "subCertFile":   "",
     "subKeyFile":    "",
     "subClashEnable": "true",
+    # NOTE: username/password in settings are IGNORED by 3x-ui login (uses users table).
+    # They are kept for backward compatibility only.
     "username":      cfg["panel.username"],
     "password":      cfg["panel.password"],
+    "xrayTemplateConfig": {"routing":{"domainStrategy":"AsIs","rules":[{"inboundTag":["api"],"outboundTag":"api","type":"field"},{"ip":["geoip:private"],"outboundTag":"blocked","type":"field"},{"ip":["geoip:ir"],"outboundTag":"blocked","type":"field"},{"protocol":["bittorrent"],"outboundTag":"blocked","type":"field"}]},"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"action":"block","ip":["geoip:private"]},{"action":"allow"}]},"tag":"direct"},{"protocol":"blackhole","settings":{},"tag":"blocked"}]},
 }
 for k, v in settings.items():
     put(k, v)
+
+# Seed users table with bcrypt hash for REAL login
+cur.execute("SELECT 1 FROM users WHERE username=?", (panel_user,))
+if not cur.fetchone():
+    cur.execute("INSERT INTO users (username, password) VALUES (?,?)", (panel_user, panel_bcrypt))
+    print(f"users table: seeded user={panel_user} with bcrypt hash")
+else:
+    print(f"users table: user={panel_user} already exists, keeping existing hash")
+db.commit()
 
 icols = cols("inbounds")
 uuid = cfg["xray.uuid"]
@@ -376,23 +406,79 @@ def inbound_specs():
         specs.append(("proxyforge-reality", int(cfg["port.reality"]),
                       "vless", settings_json, stream, "proxyforge-reality"))
     if cfg.get("panel.inboundXhttp") == "true":
-        settings_json = {
-            "clients": [{"id": uuid, "email": f"{email_base}-xhttp"}],
-            "decryption": "none",
-        }
-        stream = {
-            "network": "xhttp",
-            "security": "none",
-            "externalProxy": [{"forceTls": "tls", "dest": domain,
-                               "port": 443, "remark": ""}],
-            "xhttpSettings": {"path": cfg["xhttp.path"],
-                              "mode": cfg["xhttp.mode"], "host": ""},
-        }
-        specs.append(("proxyforge-xhttp", int(cfg["port.xhttp"]),
-                      "vless", settings_json, stream, "proxyforge-xhttp"))
+        cdn = cfg.get("domain.cdn", "")
+        if not cdn:
+            # no domain.cdn: nothing to seed, XHTTP not part of this install
+            pass
+        else:
+            settings_json = {
+                "clients": [{"id": uuid, "email": f"{email_base}-xhttp"}],
+                "decryption": "none",
+            }
+            stream = {
+                "network": "xhttp",
+                "security": "tls",
+                "externalProxy": [{"forceTls": "tls", "dest": cdn,
+                                   "port": 443, "remark": ""}],
+                "tlsSettings": {
+                    "serverName": cdn,
+                    "certificates": [
+                        {"certificateFile": cfg.get("xhttp.certFile", ""),
+                         "keyFile": cfg.get("xhttp.keyFile", "")}
+                    ],
+                },
+                "xhttpSettings": {"path": cfg["xhttp.path"],
+                                  "mode": cfg["xhttp.mode"], "host": cdn},
+            }
+            specs.append(("proxyforge-xhttp", int(cfg["port.xhttp"]),
+                          "vless", settings_json, stream, "proxyforge-xhttp"))
+    if cfg.get("panel.inboundXhttpReality") == "true":
+        assets = cfg.get("domain.assets", "")
+        if assets:
+            # XHTTP over REALITY on its own domain (no CDN cert needed: the
+            # REALITY handshake provides transport security). externalProxy +
+            # realitySettings.settings are REQUIRED so the panel emits a full
+            # vless:// link (public addr:443, pbk, fp, spx) instead of
+            # @localhost:<port> with no publicKey.
+            settings_json = {
+                "clients": [{"id": uuid, "email": f"{email_base}-xhttp-reality"}],
+                "decryption": "none",
+            }
+            stream = {
+                "network": "xhttp",
+                "security": "reality",
+                "externalProxy": [{"forceTls": "same", "dest": assets,
+                                   "port": 443, "remark": ""}],
+                # forceTls="same": preserve inbound security (reality) in generated link;
+                # "tls" would override to security=tls and drop pbk/sid/fp/sni
+                "realitySettings": {
+                    "show": False,
+                    "xver": 0,
+                    "dest": cfg["reality.dest"],
+                    "serverNames": [assets],
+                    "privateKey": key("reality_x25519_assets.priv"),
+                    "shortIds": [key("reality_assets.shortid")],
+                    "settings": {
+                        "publicKey": key("reality_x25519_assets.pub"),
+                        "fingerprint": cfg.get("reality.clientFingerprint", "chrome"),
+                        "spiderX": cfg.get("xhttpReality.spiderX", "/docs"),
+                        "serverName": "",
+                    },
+                },
+                "xhttpSettings": {
+                    "path": cfg.get("xhttpReality.path", "/"),
+                    "mode": cfg.get("xhttpReality.mode", "auto"),
+                    "host": assets,
+                },
+            }
+            specs.append(("proxyforge-xhttp-reality", int(cfg["port.xhttpReality"]),
+                          "vless", settings_json, stream, "proxyforge-xhttp-reality"))
     return specs
 
-created, kept = [], []
+created, kept, seeded = [], [], []
+ccols = cols("clients")   # v3 panels store clients in their own tables
+cicols = cols("client_inbounds")
+now = int(time.time())
 for remark, port, proto, sin, stream, tag in inbound_specs():
     cur.execute("SELECT id FROM inbounds WHERE port=? AND listen=?", (port, "127.0.0.1"))
     row = cur.fetchone()
@@ -400,20 +486,51 @@ for remark, port, proto, sin, stream, tag in inbound_specs():
         cur.execute("SELECT id FROM inbounds WHERE tag=?", (tag,))
         row = cur.fetchone()
     if row is not None:
+        inbound_id = row[0]
         kept.append(f"{remark}:{port}")
-        continue
-    values = {
-        "user_id": 1, "up": 0, "down": 0, "total": 0,
-        "remark": remark, "enable": 1, "expiry_time": 0,
-        "listen": "127.0.0.1", "port": port, "protocol": proto,
-        "settings": json.dumps(sin, separators=(",", ":")),
-        "stream_settings": json.dumps(stream, separators=(",", ":")),
-        "tag": tag, "sniffing": json.dumps({"enabled": False}, separators=(",", ":")),
-    }
-    use = {k: v for k, v in values.items() if k in icols}
-    cur.execute("INSERT INTO inbounds (%s) VALUES (%s)"
-                % (",".join(use), ",".join("?" * len(use))), tuple(use.values()))
-    created.append(f"{remark}:{port}")
+    else:
+        values = {
+            "user_id": 1, "up": 0, "down": 0, "total": 0,
+            "remark": remark, "enable": 1, "expiry_time": 0,
+            "listen": "127.0.0.1", "port": port, "protocol": proto,
+            "settings": json.dumps(sin, separators=(",", ":")),
+            "stream_settings": json.dumps(stream, separators=(",", ":")),
+            "tag": tag, "sniffing": json.dumps({"enabled": False}, separators=(",", ":")),
+        }
+        use = {k: v for k, v in values.items() if k in icols}
+        cur.execute("INSERT INTO inbounds (%s) VALUES (%s)"
+                    % (",".join(use), ",".join("?" * len(use))), tuple(use.values()))
+        inbound_id = cur.lastrowid
+        created.append(f"{remark}:{port}")
+    # --- seed clients + client_inbounds so the panel does not raise
+    #     "inbound N: record not found" when editing/refreshing the client.
+    #     One client row per inbound email; linked to its inbound id.
+    if ccols and cicols:
+        cl = (sin.get("clients") or [{}])[0]
+        cemail = cl.get("email")
+        cuuid = cl.get("id")
+        cflow = cl.get("flow", "")
+        if cemail and cuuid:
+            cur.execute("SELECT id FROM clients WHERE email=?", (cemail,))
+            crow = cur.fetchone()
+            if crow is None:
+                cvals = {"email": cemail, "sub_id": cuuid, "uuid": cuuid,
+                         "flow": cflow, "security": "", "total_gb": 0,
+                         "expiry_time": 0, "enable": 1,
+                         "created_at": now, "updated_at": now}
+                cuse = {k: v for k, v in cvals.items() if k in ccols}
+                cur.execute("INSERT INTO clients (%s) VALUES (%s)"
+                            % (",".join(cuse), ",".join("?" * len(cuse))),
+                            tuple(cuse.values()))
+                client_id = cur.lastrowid
+            else:
+                client_id = crow[0]
+            civals = {"client_id": client_id, "inbound_id": inbound_id,
+                      "flow_override": cflow, "created_at": now}
+            civ = {k: v for k, v in civals.items() if k in cicols}
+            cur.execute("INSERT OR IGNORE INTO client_inbounds (%s) VALUES (%s)"
+                        % (",".join(civ), ",".join("?" * len(civ))), tuple(civ.values()))
+            seeded.append(f"{cemail}->inbound{inbound_id}")
 
 db.commit()
 
@@ -428,6 +545,7 @@ print("settings : webListen=%s subListen=%s webPort=%s subPort=%s base=%s sub=%s
          get("webBasePath"), get("subPath")))
 print("subURI   : %s" % get("subURI"))
 print("inbounds : created=[%s] kept=[%s]" % (",".join(created), ",".join(kept)))
+print("clients  : seeded=[%s]" % (",".join(seeded)))
 for r in cur.execute("SELECT remark,listen,port FROM inbounds ORDER BY port"):
     print("  - %s %s:%s" % (r["remark"], r["listen"], r["port"]))
 db.close()
@@ -439,6 +557,45 @@ if [ "$SKIP_INSTALL" = 0 ]; then
   sleep 1
   systemctl is-active --quiet x-ui || die 3 "x-ui is not active after start"
   say "x-ui started (loopback only)"
+
+  # --- #17: real login test against seeded credentials
+  # 3x-ui v3.8.0+ requires CSRF token: GET login page first to obtain cookie,
+  # then POST /login with JSON + X-CSRF-Token header.
+  login_test() {
+    local base="$1" user="$2" pass="$3" port="$4"
+    local url="http://127.0.0.1:${port}${base}/login"
+    local code body csrf_token cookie
+    # Step 1: GET login page to establish session and get CSRF token
+    cookie=$(mktemp)
+    curl -sS -c "$cookie" "$url" >/dev/null 2>&1 || true
+    # Extract CSRF token from cookie (3x-ui uses 'csrf_token' cookie)
+    csrf_token=$(grep -E 'csrf_token' "$cookie" | awk '{print $7}' | head -1)
+    # Step 2: POST login with CSRF token
+    code=$(curl -sS -b "$cookie" -o /tmp/pf_login.json -w '%{http_code}' -X POST "$url" \
+      -H 'Content-Type: application/json' \
+      ${csrf_token:+-H "X-CSRF-Token: $csrf_token"} \
+      -d "{\"username\":\"$user\",\"password\":\"$pass\"}" 2>/dev/null || echo 000)
+    rm -f "$cookie"
+    if [ "$code" != "200" ]; then
+      say "login test: HTTP $code (expected 200)"
+      return 1
+    fi
+    if grep -q '"success":true' /tmp/pf_login.json 2>/dev/null; then
+      say "login test: PASS (credentials verified)"
+      return 0
+    fi
+    say "login test: FAIL (body: $(cat /tmp/pf_login.json 2>/dev/null | head -c 200))"
+    return 1
+  }
+  if ! login_test "$BASEPATH" "$PUSER" "$PPASS" "$PPORT"; then
+    die 3 "panel login test failed — check bcrypt seeding or service health"
+  fi
+
+  # --- #19: verify subPort (2096) binds to 127.0.0.1 only (no 0.0.0.0 exposure)
+  if ss -Hltn "sport = :$SUBPORT" 2>/dev/null | grep -q '0.0.0.0'; then
+    die 3 "panel subPort $SUBPORT bound to 0.0.0.0 — must be 127.0.0.1 only"
+  fi
+  say "bind check: panel subPort $SUBPORT correctly bound to 127.0.0.1"
 fi
 
 say ""

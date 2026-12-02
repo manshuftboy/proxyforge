@@ -34,6 +34,7 @@ done
 
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 note() { printf '  %s\n' "$*"; }
+warn() { printf '  warn: %s\n' "$*" >&2; }
 
 # ------------------------------------------- firewall + DNS (pre-Certbot) ---
 # Certbot needs tcp/80 reachable and the A records must already point here.
@@ -47,26 +48,43 @@ SSH_PORT=${SSH_PORT:-22}
 open_firewall() {
   local r
   if ! command -v ufw >/dev/null 2>&1; then
-    note "ufw absent: open tcp/$SSH_PORT, tcp/80, tcp/443, udp/443 yourself"; return 0
+    note "ufw absent: open tcp/$SSH_PORT, tcp/443, udp/443 yourself"; return 0
   fi
   if [ "$(id -u)" != 0 ]; then note "not root: ufw rules skipped"; return 0; fi
   if [ -f /etc/default/ufw ] && grep -qE '^IPV6=no' /etc/default/ufw; then
     sed -i 's/^IPV6=no/IPV6=yes/' /etc/default/ufw
     note "ufw: IPV6=yes (same rules for v4 and v6)"
   fi
-  for r in "$SSH_PORT/tcp" 80/tcp 443/tcp 443/udp; do
+  # Port 80 is managed by install.sh (for certbot standalone) and edge role (webroot ACME).
+  # bootstrap does NOT open/close port 80 to avoid conflicts.
+  for r in "$SSH_PORT/tcp" 443/tcp 443/udp; do
     if ufw allow "$r" >/dev/null 2>&1; then note "ufw allow $r"; else note "ufw allow $r failed"; fi
   done
   if ufw --force enable >/dev/null 2>&1; then note "ufw enabled"; else note "ufw enable failed (continuing)"; fi
 }
 
-dns_targets() {  # every hostname Certbot will request
+dns_targets() {  # every hostname Certbot will request (certbot targets only)
   printf '%s\n' "$DOMAIN_PROXY"
   if [ -n "${PANEL_DOMAIN:-}" ] && [ "$PANEL_DOMAIN" != "$DOMAIN_PROXY" ]; then printf '%s\n' "$PANEL_DOMAIN"; fi
   if [ -n "${DOMAIN_SUB:-}" ] && [ "$DOMAIN_SUB" != "$DOMAIN_PROXY" ] && [ "$DOMAIN_SUB" != "${PANEL_DOMAIN:-}" ]; then
     printf '%s\n' "$DOMAIN_SUB"
   fi
+  # domain.cdn is NOT a certbot target (Origin-terminated TLS, cert issued by edge role)
+  # domain.assets is NOT a certbot target (XHTTP+REALITY uses REALITY handshake, no TLS cert)
   return 0
+}
+
+check_dns_assets() {  # verify A record for domain.assets when set
+  local name got bad=0
+  command -v dig >/dev/null 2>&1 || { note "dig absent: A records not checked"; return 0; }
+  [ -n "$SERVER_IP" ] || { note "public IP unknown: A records not checked"; return 0; }
+  [ -n "${DOMAIN_ASSETS:-}" ] || return 0
+  name="$DOMAIN_ASSETS"
+  got=$(dig +short A "$name" 2>/dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -1)
+  if [ "$got" = "$SERVER_IP" ]; then note "dns: $name -> $got ok"; return 0; fi
+  printf 'error: A record for %s is "%s" but this server is "%s"\n'     "$name" "${got:-<none>}" "$SERVER_IP" >&2
+  bad=$((bad+1))
+  [ "$bad" = 0 ] || die "fix the A record(s) above (or pass --skip-dns) -- nothing was written"
 }
 
 check_dns() {
@@ -82,6 +100,16 @@ check_dns() {
     bad=$((bad+1))
   done < <(dns_targets)
   [ "$bad" = 0 ] || die "fix the A record(s) above (or pass --skip-dns) — nothing was written"
+
+  # domain.cdn — if set, warn if behind CDN (non-server IP); don't fail
+  if [ -n "${DOMAIN_CDN:-}" ]; then
+    got=$(dig +short A "$DOMAIN_CDN" 2>/dev/null | head -1 || true)
+    if [ -n "$got" ] && [ "$got" != "$SERVER_IP" ]; then
+      warn "domain.cdn ($DOMAIN_CDN) -> '$got' differs from server IP ($SERVER_IP); likely behind CDN. XHTTP will use Origin-terminated TLS with a cert issued for this name."
+    else
+      note "dns: $DOMAIN_CDN -> ${got:-$SERVER_IP} ok"
+    fi
+  fi
 }
 
 if [ "$UFW_ONLY" = 1 ]; then open_firewall; exit 0; fi
@@ -106,6 +134,11 @@ ask() {
   fi
   IFS= read -r ans || true
   printf -v "$name" '%s' "${ans:-$def}"
+  # auto-lowercase any domain variable to avoid regex rejection
+  case $name in *DOMAIN*|*domain*)
+    printf -v "$name" '%s' "${!name,,}"
+    ;;
+  esac
 }
 
 ask_bool() {
@@ -124,9 +157,11 @@ printf 'All values are yours to choose; defaults below are placeholders only.\n\
 
 printf -- '-- DNS / identity --\n'
 ask DOMAIN_MAIN      'Base domain (apex @ is not used)' example.com
-ask DOMAIN_PROXY     'REALITY subdomain'                "edge.$DOMAIN_MAIN"
-ask DOMAIN_CDN       'CDN bridge subdomain (own domain)' 'cdn.example.net'
-ask DOMAIN_MASQ      'Masquerade site (TLS1.3+H2, same ASN preferred)' 'cover.example.org'
+ask DOMAIN_PROXY     'REALITY subdomain (domain.proxy)'   "edge.$DOMAIN_MAIN"
+ask DOMAIN_PANEL     'Panel subdomain (panel.domain)'     "panel.$DOMAIN_MAIN"
+ask DOMAIN_CDN       'CDN/XHTTP subdomain (optional, domain.cdn)' "cdn.$DOMAIN_MAIN"
+ask DOMAIN_ASSETS    'XHTTP+REALITY subdomain (optional, domain.assets)' "assets.$DOMAIN_MAIN"
+ask DOMAIN_SUB       'Subscription subdomain (optional, domain.sub)' ""
 ask EDGE_ACME_EMAIL  'ACME contact email'               "admin@$DOMAIN_MAIN"
 
 printf -- '\n-- ports --\n'
@@ -134,6 +169,7 @@ ask EDGE_LISTEN_PORT 'Public TCP port owned by edge'    '443'
 ask PORT_REALITY     'Loopback port for Xray REALITY'   '9443'
 ask PORT_MASQ        'Loopback port for nginx masquerade' '8443'
 ask PORT_XHTTP       'Loopback port for XHTTP'          '9444'
+ask PORT_XHTTP_REALITY  'Loopback port for XHTTP+REALITY'   '9446'
 
 printf -- '\n-- reality --\n'
 ask REALITY_DEST_MODE 'dest mode (selfsteal/remote)'    'selfsteal'
@@ -144,7 +180,8 @@ ask HYSTERIA_OBFS     'obfs (none/salamander/gecko)'    'salamander'
 ask_bool HYSTERIA_HOP 'enable UDP port hopping'         false
 ask HYSTERIA_PORT     'UDP listen port'                 '443'
 ask HYSTERIA_SNIGUARD 'sniGuard (disable/dns-san/strict)' 'disable'
-ask HYSTERIA_MASQ     'masquerade URL'                  "https://$DOMAIN_MASQ/"
+ask HYSTERIA_MASQ     'masquerade URL'                  "https://$DOMAIN_PROXY/"
+ask HYSTERIA_GEOIP    'geoip.dat path for geoip:ir block (blank=off)' '/usr/local/x-ui/bin/geoip.dat'
 
 printf -- '\n-- botguard --\n'
 ask BOTGUARD_RATE     'rate limit'                      '10r/s'
@@ -171,25 +208,43 @@ fail=0
 bad() { printf 'error: %s\n' "$*" >&2; fail=1; }
 
 dn_re='^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
-for v in DOMAIN_MAIN DOMAIN_PROXY DOMAIN_CDN DOMAIN_MASQ; do
+for v in DOMAIN_MAIN DOMAIN_PROXY DOMAIN_PANEL; do
   [[ ${!v} =~ $dn_re ]] || bad "$v is not a valid lowercase domain: ${!v}"
 done
+# domain.cdn is optional: empty disables the XHTTP/CDN bridge cleanly.
+if [ -n "$DOMAIN_CDN" ]; then
+  [[ $DOMAIN_CDN =~ $dn_re ]] || bad "DOMAIN_CDN is not a valid lowercase domain: $DOMAIN_CDN"
+fi
+# domain.assets is optional: empty disables the XHTTP+REALITY bridge cleanly.
+if [ -n "$DOMAIN_ASSETS" ]; then
+  [[ $DOMAIN_ASSETS =~ $dn_re ]] || bad "DOMAIN_ASSETS is not a valid lowercase domain: $DOMAIN_ASSETS"
+fi
+# domain.sub is optional
+if [ -n "$DOMAIN_SUB" ]; then
+  [[ $DOMAIN_SUB =~ $dn_re ]] || bad "DOMAIN_SUB is not a valid lowercase domain: $DOMAIN_SUB"
+fi
 if [ "$DOMAIN_PROXY" = "$DOMAIN_MAIN" ]; then
   bad "domain.proxy must be a subdomain, not the apex (avoid @ clash)"
 fi
-if [ "$DOMAIN_CDN" = "$DOMAIN_MAIN" ] || [ "$DOMAIN_CDN" = "$DOMAIN_PROXY" ]; then
-  bad "domain.cdn must be distinct from main/proxy"
+if [ -n "$DOMAIN_CDN" ] && { [ "$DOMAIN_CDN" = "$DOMAIN_MAIN" ] || [ "$DOMAIN_CDN" = "$DOMAIN_PROXY" ] || [ "$DOMAIN_CDN" = "$DOMAIN_PANEL" ]; }; then
+  bad "domain.cdn must be distinct from main/proxy/panel"
+fi
+if [ -n "$DOMAIN_ASSETS" ] && { [ "$DOMAIN_ASSETS" = "$DOMAIN_MAIN" ] || [ "$DOMAIN_ASSETS" = "$DOMAIN_PROXY" ] || [ "$DOMAIN_ASSETS" = "$DOMAIN_PANEL" ] || [ "$DOMAIN_ASSETS" = "$DOMAIN_CDN" ]; }; then
+  bad "domain.assets must be distinct from main/proxy/panel/cdn"
 fi
 if [ "$PORT_REALITY" = "$PORT_MASQ" ]; then bad "port.reality and port.masq collide"; fi
 if [ "$PORT_XHTTP" = "$PORT_REALITY" ]; then bad "port.xhttp and port.reality collide"; fi
 if [ "$PORT_XHTTP" = "$PORT_MASQ" ]; then bad "port.xhttp and port.masq collide"; fi
+if [ "$PORT_XHTTP_REALITY" = "$PORT_REALITY" ]; then bad "port.xhttpReality and port.reality collide"; fi
+if [ "$PORT_XHTTP_REALITY" = "$PORT_MASQ" ]; then bad "port.xhttpReality and port.masq collide"; fi
+if [ "$PORT_XHTTP_REALITY" = "$PORT_XHTTP" ]; then bad "port.xhttpReality and port.xhttp collide"; fi
 if [ "$EDGE_LISTEN_PORT" = "$PORT_REALITY" ] || [ "$EDGE_LISTEN_PORT" = "$PORT_MASQ" ]; then
   bad "edge port must not equal a loopback port"
 fi
 if [ "$PANEL_PORT" = "$PANEL_SUBPORT" ]; then
   bad "panel.port and panel.subPort must differ"
 fi
-for p in "$PORT_REALITY" "$PORT_MASQ" "$PORT_XHTTP" "$EDGE_LISTEN_PORT"; do
+for p in "$PORT_REALITY" "$PORT_MASQ" "$PORT_XHTTP" "$PORT_XHTTP_REALITY"; do
   if [ "$PANEL_PORT" = "$p" ]; then bad "panel.port collides with $p"; fi
   if [ "$PANEL_SUBPORT" = "$p" ]; then bad "panel.subPort collides with $p"; fi
 done
@@ -206,6 +261,7 @@ case $HYSTERIA_OBFS in none|salamander|gecko) ;; *) bad "hysteria.obfs must be n
 # Order matters: open the ports before anyone tries an ACME challenge.
 [ "$SKIP_UFW" = 1 ] || open_firewall
 [ "$SKIP_DNS" = 1 ] || check_dns
+[ "$SKIP_DNS" = 1 ] || check_dns_assets
 
 # ------------------------------------------------------------- key material --
 umask 077
@@ -232,6 +288,26 @@ fi
 printf '%s\n' "$REALITY_PRIV" > "$KABS/reality_x25519.priv"
 printf '%s\n' "$REALITY_PUB"  > "$KABS/reality_x25519.pub"
 openssl rand -hex 8              > "$KABS/reality.shortid"
+
+# XHTTP+REALITY (assets) keys - generate when domain.assets is set
+if [ -n "${DOMAIN_ASSETS:-}" ]; then
+  if command -v xray >/dev/null 2>&1; then
+    out=$(xray x25519)
+    ASSETS_PRIV=$(printf '%s\n' "$out" | awk -F': *' 'tolower($1) ~ /private/ {print $2}')
+    ASSETS_PUB=$(printf '%s\n' "$out" | awk -F': *' 'tolower($1) ~ /public/  {print $2}')
+  else
+    tmp=$(mktemp)
+    openssl genpkey -algorithm X25519 -out "$tmp" 2>/dev/null
+    ASSETS_PRIV=$(openssl pkey -in "$tmp" -outform DER 2>/dev/null | tail -c 32 | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+    ASSETS_PUB=$(openssl pkey -in "$tmp" -pubout -outform DER 2>/dev/null | tail -c 32 | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+    rm -f "$tmp"
+  fi
+  [ -n "$ASSETS_PRIV" ] && [ -n "$ASSETS_PUB" ] || die "assets key generation failed"
+  printf '%s\n' "$ASSETS_PRIV" > "$KABS/reality_x25519_assets.priv"
+  printf '%s\n' "$ASSETS_PUB"  > "$KABS/reality_x25519_assets.pub"
+  openssl rand -hex 8 > "$KABS/reality_assets.shortid"
+  note "generated XHTTP+REALITY keys for $DOMAIN_ASSETS"
+fi
 openssl rand -base64 24 | tr -d '\n' > "$KABS/hysteria.pass"
 [ "$HYSTERIA_OBFS" = none ] || openssl rand -base64 24 | tr -d '\n' > "$KABS/hysteria.obfs"
 openssl rand -hex 8              > "$KABS/xhttp.path"
@@ -250,11 +326,28 @@ chmod 600 "$KABS"/*
 
 REALITY_SHORTID=$(cat "$KABS/reality.shortid")
 if [ "$REALITY_DEST_MODE" = selfsteal ]; then
+  # True Self-Steal: Xray REALITY impersonates local masquerade server (nginx on 127.0.0.1:PORT_MASQ)
+  # which presents valid LE cert for domain.proxy. No external dependency, no SNI mismatch.
   REALITY_DEST="127.0.0.1:$PORT_MASQ"
 else
-  REALITY_DEST="$DOMAIN_MASQ:443"
+  # External-Steal: Xray REALITY impersonates external domain (DOMAIN_MASQ:443)
+  # Requires owning DOMAIN_MASQ or using a domain that allows SNI reuse.
+  REALITY_DEST="$DOMAIN_PROXY:443"
 fi
 XHTTP_PATH="/$(cat "$KABS/xhttp.path")"
+
+# XHTTP Origin-terminated TLS cert paths. Empty domain.cdn => XHTTP disabled:
+# the schema requires non-empty paths, so fall back to a harmless placeholder
+# that is never rendered (the template is dropped when domain.cdn is empty).
+if [ -n "$DOMAIN_CDN" ]; then
+  XHTTP_CERT="/etc/letsencrypt/live/$DOMAIN_CDN/fullchain.pem"
+  XHTTP_KEY="/etc/letsencrypt/live/$DOMAIN_CDN/privkey.pem"
+else
+  XHTTP_CERT="/etc/letsencrypt/live/$DOMAIN_PROXY/fullchain.pem"
+  XHTTP_KEY="/etc/letsencrypt/live/$DOMAIN_PROXY/privkey.pem"
+fi
+# panel.domain: empty means "same as domain.proxy"
+PANEL_DOMAIN=${PANEL_DOMAIN:-$DOMAIN_PROXY}
 
 XRAY_UUID=$(cat /proc/sys/kernel/random/uuid)
 
@@ -268,8 +361,10 @@ cat > "$tmpc" <<EOF
 
 domain.main: $DOMAIN_MAIN
 domain.proxy: $DOMAIN_PROXY
+domain.panel: $PANEL_DOMAIN
 domain.cdn: $DOMAIN_CDN
-domain.masquerade: $DOMAIN_MASQ
+domain.assets: $DOMAIN_ASSETS
+domain.sub: $DOMAIN_SUB
 
 edge.listenPort: $EDGE_LISTEN_PORT
 edge.acmeEmail: $EDGE_ACME_EMAIL
@@ -277,21 +372,30 @@ edge.acmeEmail: $EDGE_ACME_EMAIL
 port.reality: $PORT_REALITY
 port.masq: $PORT_MASQ
 port.xhttp: $PORT_XHTTP
+port.xhttpReality: $PORT_XHTTP_REALITY
 
 reality.destMode: $REALITY_DEST_MODE
 reality.dest: $REALITY_DEST
 reality.shortId: $REALITY_SHORTID
 reality.clientFingerprint: $REALITY_FP
 reality.minClientVer: 26.3.27
+reality.publicKey: $REALITY_PUB
 
 xhttp.path: $XHTTP_PATH
 xhttp.mode: packet-up
+xhttp.certFile: $XHTTP_CERT
+xhttp.keyFile: $XHTTP_KEY
+
+xhttpReality.path: /
+xhttpReality.mode: auto
+xhttpReality.spiderX: /docs
 
 hysteria.obfs: $HYSTERIA_OBFS
 hysteria.portHopping: $HYSTERIA_HOP
 hysteria.listenPort: $HYSTERIA_PORT
 hysteria.sniGuard: $HYSTERIA_SNIGUARD
 hysteria.masqueradeUrl: $HYSTERIA_MASQ
+hysteria.geoipFile: ${HYSTERIA_GEOIP:-}
 hysteria.binPath: /usr/local/bin/hysteria
 hysteria.configPath: /etc/hysteria/proxyforge.yaml
 
@@ -316,6 +420,7 @@ subscription.clients: $SUB_CLIENTS
 subscription.auth: $SUB_AUTH
 
 panel.enabled: $PANEL_ENABLED
+panel.domain: $PANEL_DOMAIN
 panel.bind: 127.0.0.1
 panel.port: $PANEL_PORT
 panel.webBasePath: $PANEL_WEBPATH
@@ -328,6 +433,7 @@ panel.subPort: $PANEL_SUBPORT
 panel.subPath: $PANEL_SUBPATH
 panel.inboundReality: true
 panel.inboundXhttp: true
+panel.inboundXhttpReality: $([ -n "${DOMAIN_ASSETS:-}" ] && echo true || echo false)
 panel.inboundHysteria: false
 
 keys.dir: $KEYS_DIR

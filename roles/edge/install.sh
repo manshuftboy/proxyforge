@@ -52,9 +52,16 @@ err() { printf 'error: %s\n' "$*" >&2; }
 die() { local rc=$1; shift; err "$*"; exit "$rc"; }
 
 # ------------------------------------------------------------- cert plumbing ---
-acme_names() {  # every hostname the certificate must cover
+acme_names() {  # every hostname the certificate must cover (primary cert)
   printf '%s\n' "$DOMAIN_PROXY"
   [ "$PANEL_DOMAIN" = "$DOMAIN_PROXY" ] || printf '%s\n' "$PANEL_DOMAIN"
+  # domain.cdn is issued separately (see issue_cdn_cert)
+}
+
+cdn_cert_names() {  # hostnames for domain.cdn cert (only when set)
+  if [ -n "$DOMAIN_CDN" ]; then
+    printf '%s\n' "$DOMAIN_CDN"
+  fi
 }
 
 panel_cert_names() {  # hostnames for panel.domain cert (only when different)
@@ -126,6 +133,27 @@ issue_panel_cert() {  # separate cert for panel.domain when different
   say "panel certificate ready: $pcert"
 }
 
+issue_cdn_cert() {  # cert for domain.cdn (Origin-terminated TLS for XHTTP)
+  # A CDN-proxied name cannot answer http-01 on this host, so failure here is a
+  # warning, not a hard error: XHTTP is then disabled at the Xray role instead.
+  [ -n "$DOMAIN_CDN" ] || return 0
+  command -v certbot >/dev/null 2>&1 || { err "certbot missing — skipping CDN cert"; return 0; }
+  [ -n "$ACME_EMAIL" ] || { err "edge.acmeEmail empty — skipping CDN cert"; return 0; }
+  local d args="" ccert ckey
+  ccert="/etc/letsencrypt/live/$DOMAIN_CDN/fullchain.pem"
+  ckey="/etc/letsencrypt/live/$DOMAIN_CDN/privkey.pem"
+  while IFS= read -r d; do args="$args -d $d"; done < <(cdn_cert_names)
+  say "issuing CDN certificate (webroot $WEBROOT):$args"
+  # shellcheck disable=SC2086
+  if certbot certonly --webroot -w "$WEBROOT" $args --non-interactive \
+      --agree-tos -m "$ACME_EMAIL" --deploy-hook "$DEPLOY_HOOK"; then
+    say "CDN certificate ready: $ccert"
+  else
+    err "warning: CDN cert issuance failed for $DOMAIN_CDN (behind a CDN? use DNS-01)."
+    err "warning: XHTTP will be disabled until a valid cert exists at $ccert"
+  fi
+}
+
 use_webroot_for_renewal() {  # $1 = cert name; converts a standalone renewal to webroot
   local f=/etc/letsencrypt/renewal/$1.conf d
   [ -f "$f" ] || return 0
@@ -162,6 +190,8 @@ PANEL_DOMAIN=${PANEL_DOMAIN:-$DOMAIN_PROXY}
 ACME_EMAIL=$(cfg_get edge.acmeEmail)
 PORT_MASQ=$(cfg_get port.masq)
 PORT_REALITY=$(cfg_get port.reality)
+PORT_XHTTP=$(cfg_get port.xhttp)
+PORT_XHTTP_REALITY=$(cfg_get port.xhttpReality)
 EDGE_PORT=$(cfg_get edge.listenPort)
 CERT=$(cfg_get tls.certFile)
 KEY=$(cfg_get tls.keyFile)
@@ -171,6 +201,11 @@ DRS=$(cfg_get tls.drsEnable)
 # panel.domain from config (defaults to domain.proxy if empty)
 PANEL_DOMAIN_CFG=$(cfg_get panel.domain)
 [ -n "$PANEL_DOMAIN_CFG" ] && PANEL_DOMAIN="$PANEL_DOMAIN_CFG"
+
+# domain.cdn from config (optional for XHTTP)
+DOMAIN_CDN=$(cfg_get domain.cdn)
+# domain.assets from config (optional for XHTTP+REALITY)
+DOMAIN_ASSETS=$(cfg_get domain.assets)
 
 for v in DOMAIN_PROXY PORT_MASQ PORT_REALITY EDGE_PORT CERT KEY; do
   [ -n "${!v}" ] || die 2 "config is missing a value for $v"
@@ -218,9 +253,14 @@ nginx_ge() {  # nginx_ge 1 25 1
 }
 
 if command -v nginx >/dev/null 2>&1; then
-  nginx_ge 1 25 1 || strip_opt "$HTTP_CONF" PF-H2
+  # http2: >=1.25.1 uses `http2 on;`; older uses `listen ... ssl http2;`
+  if nginx_ge 1 25 1; then strip_opt "$HTTP_CONF" PF-H2-OLD; else strip_opt "$HTTP_CONF" PF-H2-NEW; fi
+  # reject: >=1.19.4 has ssl_reject_handshake; older falls back to a cert+444
+  if nginx_ge 1 19 4; then strip_opt "$HTTP_CONF" PF-REJECT-OLD; else strip_opt "$HTTP_CONF" PF-REJECT-NEW; fi
 else
-  strip_opt "$HTTP_CONF" PF-H2   # cannot know; keep the config portable
+  # Version unknown: keep the portable forms (http2 in listen; cover-cert reject)
+  strip_opt "$HTTP_CONF" PF-H2-NEW
+  strip_opt "$HTTP_CONF" PF-REJECT-NEW
 fi
 
 # ------------------------------------------------------- contract assertions
@@ -231,6 +271,7 @@ need_re() { grep -qE -- "$2" "$1" || bad "$(basename "$1"): expected /$2/"; }
 
 need "$STREAM_CONF" "listen $EDGE_PORT;"
 need "$STREAM_CONF" "ssl_preread on;"
+# map entries (the actual SNI routing) - no server_name in stream block
 DM=${DOMAIN_PROXY//./[.]}
 need_re "$STREAM_CONF" "^[[:space:]]*default[[:space:]]+127[.]0[.]0[.]1:$PORT_MASQ;"
 need_re "$STREAM_CONF" "^[[:space:]]*$DM[[:space:]]+127[.]0[.]0[.]1:$PORT_REALITY;"
@@ -239,23 +280,64 @@ if [ "$PANEL_DOMAIN" != "$DOMAIN_PROXY" ]; then
   PM=${PANEL_DOMAIN//./[.]}
   need_re "$STREAM_CONF" "^[[:space:]]*$PM[[:space:]]+127[.]0[.]0[.]1:$PORT_MASQ;"
 fi
-need "$HTTP_CONF" "ssl_reject_handshake on;"
+# domain.cdn SNI route to XHTTP port (only when set)
+if [ -n "${DOMAIN_CDN:-}" ]; then
+  CD=${DOMAIN_CDN//./[.]}
+  need_re "$STREAM_CONF" "^[[:space:]]*$CD[[:space:]]+127[.]0[.]0[.]1:$PORT_XHTTP;"
+fi
+# domain.assets SNI route to XHTTP+REALITY port (only when set)
+if [ -n "${DOMAIN_ASSETS:-}" ]; then
+  AD=${DOMAIN_ASSETS//./[.]}
+  need_re "$STREAM_CONF" "^[[:space:]]*$AD[[:space:]]+127[.]0[.]0[.]1:$PORT_XHTTP_REALITY;"
+fi
+# single stream server block (no server_name), default_server reject block
+need "$STREAM_CONF" "proxy_pass \$pf_edge_upstream;"
+need "$STREAM_CONF" "default_server;"
+need "$STREAM_CONF" "ssl_reject_handshake on;"
+
+# HTTP contract (version-aware)
 need "$HTTP_CONF" "return 444;"
-need "$HTTP_CONF" "listen 127.0.0.1:$PORT_MASQ ssl default_server;"
+# exactly one default_server on the loopback masq port (the reject block)
+dcount=$(grep -cE "listen 127[.]0[.]0[.]1:$PORT_MASQ ssl.*default_server" "$HTTP_CONF" || true)
+[ "$dcount" = 1 ] || bad "expected exactly one default_server on 127.0.0.1:$PORT_MASQ (got $dcount)"
+
+if command -v nginx >/dev/null 2>&1; then
+  # new nginx (>=1.19.4): reject block uses ssl_reject_handshake, no cert
+  if nginx_ge 1 19 4; then
+    need "$HTTP_CONF" "ssl_reject_handshake on;"
+    # reject must NOT present a certificate
+    if awk '/ssl_reject_handshake on;/{f=1} f&&/ssl_certificate /{print "leak"}' "$HTTP_CONF" | grep -q leak; then
+      bad "default_server presents a certificate despite ssl_reject_handshake: hostname would leak"
+    fi
+    # http2 on; (>=1.25.1) or listen ... ssl http2; (<1.25.1)
+    if nginx_ge 1 25 1; then
+      need "$HTTP_CONF" "http2 on;"
+    else
+      need_re "$HTTP_CONF" "listen 127[.]0[.]0[.]1:$PORT_MASQ ssl http2"
+    fi
+  else
+    # old nginx (1.18): reject block uses cover cert + 444
+    need_re "$HTTP_CONF" "listen 127[.]0[.]0[.]1:$PORT_MASQ ssl http2"
+  fi
+else
+  # version unknown: accept either http2 form; check at least one default_server exists
+  need_re "$HTTP_CONF" "listen 127[.]0[.]0[.]1:$PORT_MASQ ssl.*default_server"
+fi
+
 # panel HTTPS server block when panel.domain differs
 if [ "$PANEL_DOMAIN" != "$DOMAIN_PROXY" ]; then
   need "$HTTP_CONF" "server_name $PANEL_DOMAIN;"
-  need "$HTTP_CONF" "listen 127.0.0.1:$PORT_MASQ ssl;"
-  need "$HTTP_CONF" "http2 on;"
+  if command -v nginx >/dev/null 2>&1 && nginx_ge 1 25 1; then
+    need "$HTTP_CONF" "http2 on;"
+  else
+    need_re "$HTTP_CONF" "listen 127[.]0[.]0[.]1:$PORT_MASQ ssl http2"
+  fi
 fi
 
-# the reject block must never present a certificate
-if awk '/ssl_reject_handshake on;/{f=1} f&&/ssl_certificate /{print "leak"}' "$HTTP_CONF" | grep -q leak; then
-  bad "default_server presents a certificate: hostname would leak"
-fi
-# exactly one public listener in the rendered edge config
-out_public=$(grep -cE "^[[:space:]]*listen[[:space:]]+$EDGE_PORT;" "$STREAM_CONF" || true)
-[ "$out_public" = 1 ] || bad "expected exactly one 'listen $EDGE_PORT' in the stream config"
+# exactly two stream server blocks (main + reject), each with IPv4+IPv6 listen
+# count server { blocks in stream context
+server_blocks=$(grep -cE "^[[:space:]]*server[[:space:]]*\{" "$STREAM_CONF" || true)
+[ "$server_blocks" = 2 ] || bad "expected exactly two stream server blocks (main + reject), got $server_blocks"
 
 [ "$fail" = 0 ] || die 2 "edge contract check failed"
 
@@ -283,7 +365,17 @@ if [ "$ACTION" = check ]; then
   if [ "$have_nginx" = 1 ] && [ "$cert_state" = ok ]; then
     tmp=$(mktemp -d)
     mkdir -p "$tmp/logs"
+    # Load dynamic modules so 'stream {}' and 'http2' are available in the temp
+    # config (nginx -t -c). Ubuntu stores them in /etc/nginx/modules-enabled/.
+    # Relative load_module paths (e.g. 'load_module modules/ngx_stream_module.so;')
+    # break in the temp dir — convert to absolute /usr/lib/nginx/modules/...
+    mods=""
+    if [ -d /etc/nginx/modules-enabled ]; then
+      # shellcheck disable=SC2016
+      mods=$(awk '/^load_module/ {sub(/load_module modules\//,"load_module /usr/lib/nginx/modules/"); print} !/^load_module/ {print}' /etc/nginx/modules-enabled/*.conf 2>/dev/null || true)
+    fi
     cat > "$tmp/nginx.conf" <<EOF
+$mods
 worker_processes 1;
 error_log $tmp/logs/error.log;
 pid $tmp/nginx.pid;
@@ -395,6 +487,9 @@ if [ "$PANEL_DOMAIN" != "$DOMAIN_PROXY" ]; then
   fi
   use_webroot_for_renewal_panel "$PANEL_DOMAIN"
 fi
+
+# Origin-terminated TLS cert for domain.cdn (XHTTP) — warn on failure
+issue_cdn_cert
 
 { printf '%s\n' "$MARKER"; cat "$STREAM_CONF"; } > "$STREAM_DIR/proxyforge-edge.conf"
 { printf '%s\n' "$MARKER"; cat "$HTTP_CONF"; }   > "$CONF_DIR/proxyforge-site.conf"

@@ -23,34 +23,27 @@ map $http_upgrade $pf_conn_upgrade {
 #PF-PANEL-MAP-END
 
 # ---------------------------------------------------------------------------
-# 1) Port 80: ACME challenge + redirect.
-#    Deliberately NOT a default_server: pre-existing sites on this host and
-#    their :80 handling stay exactly as they are.
+# 1) Port 80 is owned by roles/edge's ACME vhost (install_acme_vhost writes
+#    /etc/nginx/conf.d/proxyforge-acme.conf for BOTH domain.proxy and
+#    panel.domain). We deliberately render NO :80 block here so there is
+#    exactly one server_name per :80 host — no "conflicting server name"
+#    warning (issue #13). ACME + redirect-to-https live in that vhost.
 # ---------------------------------------------------------------------------
-server {
-    listen 80;
-    server_name {{ domain.proxy }};
-    server_tokens off;
-
-    location ^~ /.well-known/acme-challenge/ {
-        root /var/www/proxyforge-cover/acme;
-        default_type text/plain;
-        try_files $uri =404;
-    }
-
-    location / {
-        return 301 https://$host$request_uri;
-    }
-}
 
 # ---------------------------------------------------------------------------
 # 2) The cover site itself (loopback only, real certificate).
+#    NOT default_server — the reject block (block 4) is default_server.
+#    http2 is version-aware: listen ... ssl http2; for nginx < 1.25.1,
+#    http2 on; for nginx >= 1.25.1 (stripped at apply time by edge/install.sh).
 # ---------------------------------------------------------------------------
 server {
-    listen 127.0.0.1:{{ port.masq }} ssl;
-    http2 on;                     #PF-H2 (needs nginx >= 1.25.1; stripped otherwise)
+    listen 127.0.0.1:{{ port.masq }} ssl http2;   #PF-H2-OLD
+    listen 127.0.0.1:{{ port.masq }} ssl;          #PF-H2-NEW
+    http2 on;                                      #PF-H2-NEW
     server_name {{ domain.proxy }};
     server_tokens off;
+    port_in_redirect off;
+    absolute_redirect off;
 
     ssl_certificate     {{ tls.certFile }};
     ssl_certificate_key {{ tls.keyFile }};
@@ -105,6 +98,7 @@ server {
         proxy_set_header Connection        $pf_conn_upgrade;
         proxy_buffering off;
         proxy_read_timeout 300s;
+        proxy_redirect ~*^(https?://[^/]+)(/.*)$ $2;
     }
 
     location = {{ panel.subPath }} {
@@ -122,6 +116,7 @@ server {
         proxy_set_header Connection        $pf_conn_upgrade;
         proxy_buffering off;
         proxy_read_timeout 300s;
+        proxy_redirect ~*^(https?://[^/]+)(/.*)$ $2;
     }
     #PF-PANEL-END
 
@@ -137,16 +132,20 @@ server {
 # ---------------------------------------------------------------------------
 #PF-PANEL-HTTPS-BEGIN
 server {
-    listen 127.0.0.1:{{ port.masq }} ssl;
-    http2 on;
+    listen 127.0.0.1:{{ port.masq }} ssl http2;   #PF-H2-OLD
+    listen 127.0.0.1:{{ port.masq }} ssl;          #PF-H2-NEW
+    http2 on;                                      #PF-H2-NEW
     server_name {{ panel.domain }};
     server_tokens off;
+    port_in_redirect off;
+    absolute_redirect off;
 
     ssl_certificate     /etc/letsencrypt/live/{{ panel.domain }}/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/{{ panel.domain }}/privkey.pem;
     ssl_protocols       TLSv1.2 TLSv1.3;
     ssl_prefer_server_ciphers off;
     ssl_session_tickets off;
+#PF-PANEL-HTTPS-BASE-BEGIN
 
     # Panel root -> 444 (no cover site leak)
     location = / { return 444; }
@@ -167,6 +166,7 @@ server {
         proxy_set_header Connection        $pf_conn_upgrade;
         proxy_buffering off;
         proxy_read_timeout 300s;
+        proxy_redirect ~*^(https?://[^/]+)(/.*)$ $2;
     }
 
     location = {{ panel.subPath }} {
@@ -184,19 +184,62 @@ server {
         proxy_set_header Connection        $pf_conn_upgrade;
         proxy_buffering off;
         proxy_read_timeout 300s;
+        proxy_redirect ~*^(https?://[^/]+)(/.*)$ $2;
     }
+#PF-PANEL-HTTPS-BASE-END
+#PF-PANEL-HTTPS-ROOT-BEGIN
+    # webBasePath="/": panel served at root of its own domain (no 444 on /)
+    location / {
+        proxy_pass http://{{ panel.bind }}:{{ panel.port }};
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Upgrade           $http_upgrade;
+        proxy_set_header Connection        $pf_conn_upgrade;
+        proxy_buffering off;
+        proxy_read_timeout 300s;
+        proxy_redirect ~*^(https?://[^/]+)(/.*)$ $2;
+    }
+
+    location = {{ panel.subPath }} {
+        return 301 {{ panel.subPath }}/;
+    }
+
+    location ^~ {{ panel.subPath }}/ {
+        proxy_pass http://{{ panel.subBind }}:{{ panel.subPort }};
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Upgrade           $http_upgrade;
+        proxy_set_header Connection        $pf_conn_upgrade;
+        proxy_buffering off;
+        proxy_read_timeout 300s;
+        proxy_redirect ~*^(https?://[^/]+)(/.*)$ $2;
+    }
+#PF-PANEL-HTTPS-ROOT-END
 }
 #PF-PANEL-HTTPS-END
 
 # ---------------------------------------------------------------------------
-# 4) Anything that is not the configured name.
-#    ssl_reject_handshake refuses the TLS handshake before a certificate is
-#    chosen, so no hostname leaks and no self-signed cert is ever presented.
-#    This block MUST stay last and MUST NOT contain ssl_certificate*.
+# 4) Anything that is not the configured name (default_server).
+#    nginx >= 1.19.4: ssl_reject_handshake refuses the TLS handshake before a
+#      certificate is chosen, so no hostname leaks.
+#    nginx <  1.19.4 (Ubuntu 22.04 / 1.18): that directive does not exist, so
+#      fall back to the cover certificate (a real LE cert for the public proxy
+#      domain, never the panel) + return 444. No internal name is exposed.
+#    This block MUST stay last and MUST be the single default_server.
 # ---------------------------------------------------------------------------
 server {
-    listen 127.0.0.1:{{ port.masq }} ssl default_server;
+    listen 127.0.0.1:{{ port.masq }} ssl http2 default_server;   #PF-H2-OLD
+    listen 127.0.0.1:{{ port.masq }} ssl default_server;         #PF-H2-NEW
+    http2 on;                                                     #PF-H2-NEW
     server_name _;
-    ssl_reject_handshake on;
+    ssl_reject_handshake on;                        #PF-REJECT-NEW
+    ssl_certificate     {{ tls.certFile }};         #PF-REJECT-OLD
+    ssl_certificate_key {{ tls.keyFile }};          #PF-REJECT-OLD
     return 444;
 }

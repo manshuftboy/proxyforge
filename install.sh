@@ -109,10 +109,9 @@ SERVER_IP=$(curl -fsSL --max-time 5 https://api.ipify.org 2>/dev/null || true)
 [ -n "$SERVER_IP" ] || SERVER_IP=$(ip -4 route get 1.1.1.1 2>/dev/null | grep -oE 'src [0-9.]+' | awk '{print $2; exit}' || true)
 say "  public ip: ${SERVER_IP:-<unknown>}"
 
-# ------------------------------------------------------------------ wizard ---
-# Exactly three questions. Everything else (panel path, username, password,
-# first client name, subscription secret) is generated here, never asked.
-step "wizard (3 questions)"
+# -------------------------------------------------------------- wizard ---
+# Questions (each separate; all auto-lowercased). Generated values are never asked.
+step "wizard"
 ask() {  # ask VAR "prompt" default
   local name=$1 prompt=$2 def=${3:-} ans envval
   envval=${!name:-}
@@ -127,10 +126,8 @@ ask() {  # ask VAR "prompt" default
   printf -v "$name" '%s' "${ans:-$def}"
 }
 
-rand_hex() {  # rand_hex BYTES
-  if command -v openssl >/dev/null 2>&1; then openssl rand -hex "$1"
-  else head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; fi
-}
+# lowercase all domain answers automatically
+lcase() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 
 resolve_panel_ver() {  # -> vX.Y.Z ; "" -> v3.8.0 ; latest -> real GitHub tag
   local v tag
@@ -150,27 +147,40 @@ resolve_panel_ver() {  # -> vX.Y.Z ; "" -> v3.8.0 ; latest -> real GitHub tag
   printf 'v%s' "$v"
 }
 
-# 1/3 — subdomains: "<reality>,<panel>[,<subscription>]"
-ask SUBS "subdomains <reality>,<panel>[,<subscription>]" "edge.example.com,panel.example.com"
-IFS=', ' read -r -a _subs <<< "$SUBS"
-DOMAIN_PROXY=${_subs[0]:-}
-DOMAIN_PANEL=${_subs[1]:-}
-DOMAIN_SUB=${_subs[2]:-}
-DOMAIN_MAIN=${DOMAIN_PROXY#*.}
-[ -n "$DOMAIN_PANEL" ] || DOMAIN_PANEL="panel.$DOMAIN_MAIN"
-[ -n "$DOMAIN_SUB" ]   || DOMAIN_SUB=$DOMAIN_PANEL
-
-# 2/3 — masquerade cover site: "local" (bundled) or a domain to impersonate
-ask MASQ_SITE "cover site (local = bundled site, or a domain)" "local"
-
-# 3/3 — 3x-ui version, default 3.8.0
+ask DOMAIN_PROXY "domain.proxy (REALITY subdomain, e.g. edge.example.com)" "edge.example.com"
+DOMAIN_PROXY=$(lcase "$DOMAIN_PROXY")
+ask DOMAIN_PANEL "domain.panel (3x-ui panel subdomain, e.g. panel.example.com)" "panel.example.com"
+DOMAIN_PANEL=$(lcase "$DOMAIN_PANEL")
+ask DOMAIN_CDN "domain.cdn (XHTTP/CDN subdomain, optional, e.g. cdn.example.com)" "cdn.example.com"
+DOMAIN_CDN=$(lcase "$DOMAIN_CDN")
+ask DOMAIN_ASSETS "domain.assets (XHTTP+REALITY subdomain, optional, e.g. assets.example.com)" "assets.example.com"
+DOMAIN_ASSETS=$(lcase "$DOMAIN_ASSETS")
+ask DOMAIN_SUB "domain.sub (subscription subdomain, optional, defaults to domain.panel)" ""
+DOMAIN_SUB=$(lcase "$DOMAIN_SUB")
+ask MASQ_SITE "cover site (local = bundled site, or a domain to impersonate)" "local"
 ask PANEL_VERSION "3x-ui version (3.8.0 | latest)" "3.8.0"
+
 PANEL_TAG=$(resolve_panel_ver "$PANEL_VERSION")
+
+DOMAIN_MAIN=$(printf '%s' "$DOMAIN_PROXY" | sed 's/^[^.]*\.//')
+[ -n "$DOMAIN_SUB" ] || DOMAIN_SUB=$DOMAIN_PANEL
+
+[ -n "$DOMAIN_PROXY" ] || die 2 "domain.proxy is required"
+[ "$DOMAIN_PROXY" = "$DOMAIN_MAIN" ] && die 2 "domain.proxy must be a subdomain, not the apex"
+[ "$DOMAIN_PANEL" = "$DOMAIN_PROXY" ] && die 2 "domain.panel must differ from domain.proxy"
+
+case $DOMAIN_MAIN in example.com|example.net|example.org)
+  [ "$DRY_RUN" = 1 ] || die 2 "refusing to install with the placeholder domain $DOMAIN_MAIN" ;;
+esac
+
+rand_hex() {  # rand_hex BYTES
+  if command -v openssl >/dev/null 2>&1; then openssl rand -hex "$1"
+  else head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; fi
+}
 
 # generated, never asked
 PANEL_ENABLED=true
 HYSTERIA_ENABLED=true
-DOMAIN_CDN="cdn.$DOMAIN_MAIN"
 CERT_EMAIL="admin@$DOMAIN_MAIN"
 PANEL_USER="pf$(rand_hex 3)"
 INITIAL_CLIENT="client-$(rand_hex 3)"
@@ -183,24 +193,47 @@ else
   DOMAIN_MASQ=$MASQ_SITE
 fi
 
-[ -n "$DOMAIN_PROXY" ] || die 2 "the REALITY subdomain is required"
-[ "$DOMAIN_PROXY" = "$DOMAIN_MAIN" ] && die 2 "domain.proxy must be a subdomain, not the apex"
-[ "$DOMAIN_PANEL" = "$DOMAIN_PROXY" ] && die 2 "the panel subdomain must differ from the REALITY subdomain"
-
-case $DOMAIN_MAIN in example.com|example.net|example.org)
-  [ "$DRY_RUN" = 1 ] || die 2 "refusing to install with the placeholder domain $DOMAIN_MAIN" ;;
-esac
-
 # DNS must already point here, otherwise ACME will fail.
 # NOTE: this runs AFTER the wizard (it needs $DOMAIN_PROXY) and before any package.
 step "dns"
 if command -v dig >/dev/null 2>&1 && [ -n "${SERVER_IP:-}" ] && [ "$DRY_RUN" = 0 ]; then
+  # domain.proxy (REALITY) — MUST point here
   got=$(dig +short A "$DOMAIN_PROXY" | head -1 || true)
   if [ "$got" != "$SERVER_IP" ]; then
     warn "$DOMAIN_PROXY -> '${got:-<no A record>}' but this host is $SERVER_IP"
     die 4 "fix DNS first (A record for $DOMAIN_PROXY must point to $SERVER_IP)"
   fi
   say "  dns: $DOMAIN_PROXY -> $SERVER_IP ok"
+
+  # panel.domain (if different) — MUST point here
+  if [ -n "$DOMAIN_PANEL" ] && [ "$DOMAIN_PANEL" != "$DOMAIN_PROXY" ]; then
+    got=$(dig +short A "$DOMAIN_PANEL" | head -1 || true)
+    if [ "$got" != "$SERVER_IP" ]; then
+      warn "$DOMAIN_PANEL -> '${got:-<no A record>}' but this host is $SERVER_IP"
+      die 4 "fix DNS first (A record for $DOMAIN_PANEL must point to $SERVER_IP)"
+    fi
+    say "  dns: $DOMAIN_PANEL -> $SERVER_IP ok"
+  fi
+
+  # domain.cdn — if set, check; if behind CDN (non-server IP) warn but don't fail
+  if [ -n "$DOMAIN_CDN" ]; then
+    got=$(dig +short A "$DOMAIN_CDN" | head -1 || true)
+    if [ -n "$got" ] && [ "$got" != "$SERVER_IP" ]; then
+      warn "domain.cdn ($DOMAIN_CDN) -> '$got' differs from server IP ($SERVER_IP); likely behind CDN. XHTTP will use Origin-terminated TLS with a cert issued for this name."
+    else
+      say "  dns: $DOMAIN_CDN -> ${got:-$SERVER_IP} ok"
+    fi
+  fi
+
+  # domain.assets — optional, if set must resolve to this server
+  if [ -n "$DOMAIN_ASSETS" ]; then
+    got=$(dig +short A "$DOMAIN_ASSETS" | head -1 || true)
+    if [ "$got" != "$SERVER_IP" ]; then
+      warn "$DOMAIN_ASSETS -> '${got:-<no A record>}' but this host is $SERVER_IP"
+      die 4 "fix DNS first (A record for $DOMAIN_ASSETS must point to $SERVER_IP)"
+    fi
+    say "  dns: $DOMAIN_ASSETS -> $SERVER_IP ok"
+  fi
 fi
 
 step "plan"
@@ -217,6 +250,7 @@ cat <<PLAN
   9. credentials -> $CRED (mode 600)
 
   reality  : $DOMAIN_PROXY   panel: $DOMAIN_PANEL   sub: $DOMAIN_SUB
+  assets   : $DOMAIN_ASSETS
   cover    : $DOMAIN_MASQ ($REALITY_MODE)   panel user: $PANEL_USER
 PLAN
 
@@ -252,14 +286,20 @@ run ufw default allow outgoing
 run ufw allow "$SSH_PORT/tcp"
 run ufw allow 443/tcp
 if [ "$HYSTERIA_ENABLED" = true ]; then run ufw allow 443/udp; fi
+# Defense in depth: panel ports (2053 HTTP, 2096 sub) bind to 127.0.0.1 but block externally
+run ufw deny 2053/tcp >/dev/null 2>&1 || true
+run ufw deny 2096/tcp >/dev/null 2>&1 || true
 run ufw --force enable
 
 # ------------------------------------------------------------------ certbot ---
 step "certificate"
+# Stop nginx (if running) before certbot --standalone to free port 80
+if systemctl is-active --quiet nginx; then run systemctl stop nginx; fi
 run ufw allow 80/tcp
 run certbot certonly --standalone --non-interactive --agree-tos \
-    --email "$CERT_EMAIL" -d "$DOMAIN_PROXY"
-run ufw delete allow 80/tcp
+    --email "$CERT_EMAIL" -d "$DOMAIN_PROXY" -d "$DOMAIN_PANEL" -d "$DOMAIN_CDN"
+# Keep port 80 open for edge role webroot ACME renewal
+# run ufw delete allow 80/tcp  <-- removed; edge needs 80 for webroot renewal
 install -d -m 0755 /etc/letsencrypt/renewal-hooks/deploy
 cat > /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh <<'EOF'
 #!/bin/sh
@@ -270,9 +310,9 @@ chmod 0755 /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh
 # ----------------------------------------------------------------- bootstrap ---
 step "config"
 # every bootstrap prompt is pre-answered: stdin is /dev/null, so nothing can block
-DOMAIN_MAIN="$DOMAIN_MAIN" DOMAIN_PROXY="$DOMAIN_PROXY" DOMAIN_CDN="$DOMAIN_CDN" \
+DOMAIN_MAIN="$DOMAIN_MAIN" DOMAIN_PROXY="$DOMAIN_PROXY" DOMAIN_CDN="$DOMAIN_CDN" DOMAIN_ASSETS="$DOMAIN_ASSETS" \
 DOMAIN_MASQ="$DOMAIN_MASQ" EDGE_ACME_EMAIL="$CERT_EMAIL" \
-EDGE_LISTEN_PORT=443 PORT_REALITY=9443 PORT_MASQ=8443 PORT_XHTTP=9444 \
+EDGE_LISTEN_PORT=443 PORT_REALITY=9443 PORT_MASQ=8443 PORT_XHTTP=9444 PORT_XHTTP_REALITY=9446 \
 REALITY_DEST_MODE="$REALITY_MODE" REALITY_FP=chrome \
 HYSTERIA_OBFS=salamander HYSTERIA_HOP=false HYSTERIA_PORT=443 \
 HYSTERIA_SNIGUARD=disable HYSTERIA_MASQ="https://$DOMAIN_MASQ/" \

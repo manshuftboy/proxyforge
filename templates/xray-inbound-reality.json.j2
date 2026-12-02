@@ -24,7 +24,13 @@
       "privateKey": "@@REALITY_PRIVATE_KEY@@",
       "shortIds": ["{{ reality.shortId }}"],
       "minClientVer": "{{ reality.minClientVer }}",
-      "maxTimeDiff": 0
+      "maxTimeDiff": 0,
+      "settings": {
+        "publicKey": "{{ reality.publicKey }}",
+        "fingerprint": "{{ reality.clientFingerprint }}",
+        "spiderX": "/",
+        "serverName": ""
+      }
     }
   },
   "sniffing": {

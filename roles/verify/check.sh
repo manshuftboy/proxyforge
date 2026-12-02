@@ -41,16 +41,24 @@ ok()   { PASS=$((PASS+1)); printf '  PASS  %s\n' "$*"; }
 bad()  { FAIL=$((FAIL+1)); printf '  FAIL  %s\n' "$*"; }
 warn() { WARN=$((WARN+1)); printf '  WARN  %s\n' "$*"; }
 
-# ------------------------------------------------------------------ resolve -- + netns-independent self-routes
+# ------------------------------------------------------------------ resolve host + IPv6 bracket helper
 if [ -z "$HOST" ]; then
   HOST=$(curl -fsSL --max-time 5 https://ifconfig.me 2>/dev/null || true)
   if [ -z "$HOST" ]; then
     HOST=$(ip -4 route get 1.1.1.1 2>/dev/null | grep -oE 'src [0-9.]+' | head -1 | awk '{print $2}' || true)
   fi
 fi
+
+# IPv6 bracket wrapper for openssl/curl: if HOST contains ':', wrap in [...]
+host_for_connect() {  # $1 = raw host; prints host suitable for -connect/-resolve
+  case "$1" in *:*) printf '[%s]' "$1" ;; *) printf '%s' "$1" ;; esac
+}
+
 printf 'verify probe suite: host=%s port=%s probe=%s (read-only, nothing changes)\n' \
   "${HOST:-<unresolved>}" "$PROBE_PORT" "${PROBE_HOST:-<unset>}"
 [ -n "$HOST" ] || { echo "  cannot resolve public IP — pass --host"; exit 1; }
+
+HOST_CONNECT=$(host_for_connect "$HOST")
 
 # ------------------------------------------------------------------ MTU of default route
 mtu=$(ip route show default 2>/dev/null | grep -oE 'mtu [0-9]+' | head -1 | awk '{print $2}' || echo "")
@@ -95,18 +103,25 @@ tls_brief() { # host port [sni]  -> openssl -brief output (empty on hard failure
 }
 
 # ------------------------------------------------------------------ anti-disclosure: random SNI
-# Server must look like an ordinary host to a stranger's SNI: real handshake, never RST/timeout.
+# MODERN anti-DPI (nginx >= 1.19.4 ssl_reject_handshake):
+# Unknown SNI should get NO handshake (TCP RST without TLS alert).
+# This is the desired behavior: no cert, no alert, no hostname disclosure.
 if [ -z "$PROBE_HOST" ]; then
   warn "anti-disclosure: probe host unknown (domain.proxy missing) — skipped"
 else
   rnd_sni="p${RANDOM}-${RANDOM}.invalid"
-  out=$(tls_brief "$HOST" "$PROBE_PORT" "$rnd_sni")
+  out=$(tls_brief "$HOST_CONNECT" "$PROBE_PORT" "$rnd_sni")
   case "$out" in
     *"CONNECTION ESTABLISHED"*)
+      # Old behavior: full handshake with cert = fingerprintable
       subj=$(printf '%s\n' "$out" | grep -m1 'Peer certificate' || true)
-      ok "random-SNI probe ($rnd_sni) handshake normal (${subj:-cert presented})" ;;
-    *"unrecognized_name"*|*"handshake failure"*|*"Connection refused"*|*"Connection reset"*|*"tlsv1 alert"*|*"sslv3 alert"*)
-      bad "random-SNI probe rejected — server is fingerprintable by SNI (anti-disclosure FAIL)" ;;
+      warn "random-SNI probe ($rnd_sni) completed handshake (cert presented) — fingerprintable" ;;
+    *"unrecognized_name"*|*"handshake failure"*|*"Connection refused"*|*"tlsv1 alert"*|*"sslv3 alert"*)
+      # Explicit TLS alert = fingerprintable (old behavior)
+      bad "random-SNI probe rejected with TLS alert — fingerprintable by SNI (anti-disclosure FAIL)" ;;
+    *"Connection reset"*|*"write:errno=104"*|*"Connection reset by peer"*)
+      # ssl_reject_handshake: TCP RST without TLS alert = GOOD (no disclosure)
+      ok "random-SNI probe connection reset (ssl_reject_handshake) — no cert/hostname disclosure" ;;
     "")
       bad "random-SNI probe: timeout / silence — indistinguishable from a blocked port" ;;
     *)
@@ -116,7 +131,7 @@ fi
 
 # ------------------------------------------------------------------ direct-IP TLS: no cert disclosure
 # Connecting to the IP without SNI must not reveal the proxy domain's real certificate.
-out=$(tls_brief "$HOST" "$PROBE_PORT" "")
+out=$(tls_brief "$HOST_CONNECT" "$PROBE_PORT" "")
 case "$out" in
   *"CONNECTION ESTABLISHED"*)
     peer=$(printf '%s\n' "$out" | grep -m1 'Peer certificate' || true)
@@ -125,8 +140,8 @@ case "$out" in
     else
       ok "direct-IP handshake presented a non-proxy cert (${peer:-no subject}) — no disclosure"
     fi ;;
-  *"unrecognized_name"*|*"handshake failure"*|*"Connection refused"*|*"Connection reset"*|*"tlsv1 alert"*|*"no peer certificate"*)
-    ok "direct-IP handshake rejected (unrecognized_name/refusal) — no cert disclosure" ;;
+  *"unrecognized_name"*|*"handshake failure"*|*"Connection refused"*|*"Connection reset"*|*"write:errno=104"*|*"Connection reset by peer"*|*"no peer certificate"*)
+    ok "direct-IP handshake rejected (unrecognized_name/refusal/ssl_reject_handshake) — no cert disclosure" ;;
   "")
     warn "direct-IP probe: timeout — inconclusive" ;;
   *)
@@ -138,7 +153,7 @@ if [ -z "$PROBE_HOST" ]; then
   warn "OCSP: probe host unknown — skipped"
 else
   want_ocsp=$(cfg_get tls.ocspStapling)
-  oout=$(timeout 10 openssl s_client -status -connect "${HOST}:${PROBE_PORT}" -servername "$PROBE_HOST" </dev/null 2>&1 || true)
+  oout=$(timeout 10 openssl s_client -status -connect "${HOST_CONNECT}:${PROBE_PORT}" -servername "$PROBE_HOST" </dev/null 2>&1 || true)
   case "$oout" in
     *"OCSP Response Status: successful"*)
       ok "OCSP stapling active (Response Status: successful)" ;;
@@ -156,7 +171,7 @@ else
   esac
 fi
 
-# ------------------------------------------------------------------ extra port surface
+# ------------------------------------------------------------------ extra port surface (v4 policy: 443/tcp edge, 443/udp hysteria, 80/tcp ACME+redirect, 22/tcp SSH expected)
 if [ -z "$SCAN_PORTS" ]; then
   warn "port surface: --scan-ports not given — skipped"
 else
@@ -166,13 +181,26 @@ else
     if ! printf '%s' "$p" | grep -qE '^[0-9]{1,5}$' || [ "$p" -lt 1 ] || [ "$p" -gt 65535 ]; then
       warn "port surface: bad token '$p' skipped"; continue
     fi
+    # v4 expected open ports: 22 (SSH), 80 (ACME/redirect), 443 (edge), optionally 443 UDP (hysteria)
+    # Use INFO for expected ports, FAIL only for unexpected open ports
+    expected=""
+    case "$p" in
+      22) expected="SSH (expected open)" ;;
+      80) expected="HTTP/ACME redirect (expected open on Nginx)" ;;
+      443) expected="edge TLS (expected open)" ;;
+    esac
     if command -v nc >/dev/null 2>&1; then
       nc -z -w 3 "$HOST" "$p" >/dev/null 2>&1 && isopen=1 || isopen=0
     else
       (exec 3<>"/dev/tcp/${HOST}/${p}") 2>/dev/null && isopen=1 || isopen=0
     fi
-    if [ "$isopen" -eq 1 ]; then bad "port $p unexpectedly open on $HOST"
-    else ok "port $p closed or filtered"; fi
+    if [ "$isopen" -eq 1 ]; then
+      if [ -n "$expected" ]; then ok "port $p open — $expected"
+      else bad "port $p unexpectedly open on $HOST"; fi
+    else
+      if [ -n "$expected" ]; then warn "port $p closed/filtered — expected open ($expected)"
+      else ok "port $p closed or filtered"; fi
+    fi
   done
 fi
 
@@ -183,5 +211,3 @@ if [ "$FAIL" -gt 0 ]; then
 fi
 [ "$WARN" -gt 0 ] && printf 'RESULT: PASS (with %d warning(s))\n' "$WARN" || printf 'RESULT: PASS\n'
 exit 0
-
-

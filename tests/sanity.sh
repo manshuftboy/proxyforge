@@ -141,7 +141,7 @@ done <<< "$uuids"
 # 5d. domains: only example.*, *.invalid/.test/.local and public project/doc hosts are allowed.
 # No private identifier is ever hardcoded in this file. To block an operator-specific
 # pattern in CI, pass it at runtime: PF_SANITY_FORBIDDEN='my-host\.tld' tests/sanity.sh
-ALLOWED_SUFFIXES='example.com example.net example.org github.com githubusercontent.com hysteria.network spamhaus.org spamcop.net barracudacentral.org ifconfig.me ipify.org dev.to censys.io'
+ALLOWED_SUFFIXES='example.com example.net example.org github.com githubusercontent.com hysteria.network spamhaus.org spamcop.net barracudacentral.org ifconfig.me ipify.org dev.to censys.io nginx.org'
 domains=$(grep -rhoE --exclude-dir=.git '\b[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.(com|net|org|io|dev|ir|xyz|info|me|co|uk|de|ru|cn|cloud|app|site|online|tech|network|link|pro|tv|cc|gg|to|invalid|test|local)\b' "$ROOT" 2>/dev/null | sort -u || true)
 unexpected=""
 while IFS= read -r d; do

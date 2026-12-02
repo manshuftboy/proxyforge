@@ -82,26 +82,33 @@ rm -f "$errfile"
 CONF_BASE=$BUILD/xray-config.json
 CONF_R=$BUILD/xray-inbound-reality.json
 CONF_X=$BUILD/xray-inbound-xhttp-cdn.json
+CONF_XR=$BUILD/xray-inbound-xhttp-reality.json
 OUT=$BUILD/xray-proxyforge.json
-for f in "$CONF_BASE" "$CONF_R" "$CONF_X" "$BUILD/systemd/xray-proxyforge.service"; do
+for f in "$CONF_BASE" "$CONF_R" "$CONF_X" "$CONF_XR" "$BUILD/systemd/xray-proxyforge.service"; do
   [ -f "$f" ] || die 2 "missing rendered $(basename "$f")"
 done
 
 # ------------------------------------------------------------ assemble config
 DOMAIN_CDN=$(cfg_get domain.cdn)
+DOMAIN_ASSETS=$(cfg_get domain.assets)
+PORT_XHTTP_REALITY=$(cfg_get port.xhttpReality)
+XHTTP_REALITY_PATH=$(cfg_get xhttpReality.path)
 XHTTP_CERT=$(cfg_get xhttp.certFile)
 XHTTP_KEY=$(cfg_get xhttp.keyFile)
+REALITY_ASSETS_PRIV_KEYFILE=$KEYS_DIR/reality_x25519_assets.priv
+REALITY_ASSETS_PUB=$(cfg_get reality.assets.publicKey)
+REALITY_ASSETS_SHORTID=$(cfg_get reality.assets.shortId)
 # xhttp inbound is optional: when domain.cdn is empty the renderer omits it
-for f in "$CONF_BASE" "$CONF_R" "$BUILD/systemd/xray-proxyforge.service"; do
+for f in "$CONF_BASE" "$CONF_R" "$CONF_X" "$CONF_XR" "$BUILD/systemd/xray-proxyforge.service"; do
   [ -f "$f" ] || die 2 "missing rendered $(basename "$f")"
 done
 if [ -n "$DOMAIN_CDN" ] && [ ! -f "$CONF_X" ]; then
   die 2 "missing rendered $(basename "$CONF_X") (domain.cdn is set but the inbound was not rendered)"
 fi
-python3 - "$CONF_BASE" "$CONF_R" "$CONF_X" "$OUT" "$KEYFILE" "$DOMAIN_PROXY" "$DOMAIN_CDN" "$XHTTP_CERT" "$XHTTP_KEY" <<'PY' || exit $?
+python3 - "$CONF_BASE" "$CONF_R" "$CONF_X" "$CONF_XR" "$OUT" "$KEYFILE" "$REALITY_ASSETS_PRIV_KEYFILE" "$DOMAIN_PROXY" "$DOMAIN_CDN" "$DOMAIN_ASSETS" "$REALITY_ASSETS_PUB" "$REALITY_ASSETS_SHORTID" "$XHTTP_CERT" "$XHTTP_KEY" "$ACTION" <<'PY' || exit $?
 import json, pathlib, re, sys
 
-base_p, reality_p, xhttp_p, out_p, key_p, domain_proxy, domain_cdn, xhttp_cert, xhttp_key = sys.argv[1:10]
+base_p, reality_p, xhttp_p, xhttp_reality_p, out_p, key_p, assets_key_p, domain_proxy, domain_cdn, domain_assets, assets_pub, assets_shortid, xhttp_cert, xhttp_key, action = sys.argv[1:]
 
 marker = "@@REALITY_PRIVATE_KEY@@"
 key = pathlib.Path(key_p).read_text(encoding="utf-8").strip() if pathlib.Path(key_p).exists() else ""
@@ -113,14 +120,40 @@ if not key:
     sys.exit(4)
 reality = reality.replace(marker, key)
 
-# xhttp is optional: only include when domain.cdn is set AND cert/key exist
+# assets private key marker
+assets_marker = "@@ASSETS_PRIVATE_KEY@@"
+assets_key = pathlib.Path(assets_key_p).read_text(encoding="utf-8").strip() if pathlib.Path(assets_key_p).exists() else ""
+
+xhttp_reality = pathlib.Path(xhttp_reality_p).read_text(encoding="utf-8")
+if assets_marker not in xhttp_reality:
+    sys.exit("xhttp-reality template: private key marker not found (template changed?)")
+if not assets_key:
+    sys.exit(5)
+xhttp_reality = xhttp_reality.replace(assets_marker, assets_key)
+
+# xhttp is optional: only include when domain.cdn is set.
+# In check mode, include even if cert/key don't exist yet (structure validation).
+# In apply mode, require cert/key to exist for xray -test to pass.
 xhttp_text = ""
-if domain_cdn and pathlib.Path(xhttp_cert).exists() and pathlib.Path(xhttp_key).exists():
-    xhttp_text = pathlib.Path(xhttp_p).read_text(encoding="utf-8")
-    try:
-        json.loads(xhttp_text)
-    except json.JSONDecodeError as e:
-        sys.exit(f"xhttp inbound is not valid JSON: {e}")
+if domain_cdn:
+    if action == "check" or (pathlib.Path(xhttp_cert).exists() and pathlib.Path(xhttp_key).exists()):
+        xhttp_text = pathlib.Path(xhttp_p).read_text(encoding="utf-8")
+        try:
+            json.loads(xhttp_text)
+        except json.JSONDecodeError as e:
+            sys.exit(f"xhttp inbound is not valid JSON: {e}")
+    elif action != "check":
+        sys.exit("xhttp cert/key not found but domain.cdn is set — run edge role first to issue certificates")
+
+# xhttp-reality is optional: only include when domain.assets is set and assets key exists
+xhttp_reality_text = ""
+if domain_assets and assets_key and assets_pub and assets_shortid:
+    if action == "check" or True:  # no cert files needed for reality
+        xhttp_reality_text = xhttp_reality
+        try:
+            json.loads(xhttp_reality_text)
+        except json.JSONDecodeError as e:
+            sys.exit(f"xhttp-reality inbound is not valid JSON: {e}")
 
 for name, text in (("reality", reality), ("xhttp", xhttp_text)):
     if text:
@@ -142,6 +175,8 @@ if "@@INBOUNDS@@" not in body:
 inbounds = [reality]
 if xhttp_text:
     inbounds.append(xhttp_text)
+if xhttp_reality_text:
+    inbounds.append(xhttp_reality_text)
 
 indented = ",\n".join("\n".join("    " + line for line in t.strip().splitlines()) for t in inbounds)
 body = body.replace("@@INBOUNDS@@", indented)
@@ -187,6 +222,25 @@ if xhttp_text:
     if not xs["xhttpSettings"].get("path", "").startswith("/"):
         problems.append("xhttp: path must start with /")
 
+# xhttp-reality contract only when present
+if xhttp_reality_text:
+    xr = next(i for i in cfg["inbounds"] if i["tag"] == "xhttp-reality-in")
+    xrs = xr["streamSettings"]
+    if xrs.get("network") != "xhttp":        problems.append("xhttp-reality: network must be xhttp")
+    if xrs.get("security") != "reality":     problems.append("xhttp-reality: security must be reality")
+    if not xrs.get("realitySettings"):       problems.append("xhttp-reality: realitySettings missing")
+    rr = xrs["realitySettings"]
+    if rr.get("serverNames") != [domain_assets]:
+        problems.append(f"xhttp-reality: serverNames must equal domain.assets (got {rr.get('serverNames')})")
+    if rr.get("privateKey") != assets_key or not rr.get("privateKey"):
+        problems.append("xhttp-reality: privateKey missing or does not match the key file")
+    if not rr.get("shortIds"):
+        problems.append("xhttp-reality: shortIds empty")
+    if rr.get("show") is not False:
+        problems.append("xhttp-reality: show must be false")
+    if len(assets_key) < 43:
+        problems.append(f"xhttp-reality: privateKey looks wrong ({len(assets_key)} chars)")
+
 text = pathlib.Path(out_p).read_text(encoding="utf-8")
 if "@@" in text:
     problems.append("unresolved marker left in the assembled config")
@@ -209,9 +263,16 @@ fail=0
 bad() { err "$*"; fail=1; }
 grep -zq "\"serverNames\":[[:space:]]*\[[[:space:]]*\"$DOMAIN_PROXY\"" "$OUT" || bad "serverNames does not equal domain.proxy"
 grep -q "\"dest\": \"$REALITY_DEST\"" "$OUT"           || bad "dest does not match reality.dest"
-grep -q "\"path\": \"$XHTTP_PATH\"" "$OUT"             || bad "xhttp path does not match config"
 grep -q "\"port\": $PORT_REALITY," "$OUT"              || bad "reality port does not match config"
-grep -q "\"port\": $PORT_XHTTP," "$OUT"                || bad "xhttp port does not match config"
+# xhttp contract only when the inbound is present in the assembled config
+if grep -q '"tag": "xhttp-in"' "$OUT"; then
+  grep -q "\"path\": \"$XHTTP_PATH\"" "$OUT"             || bad "xhttp path does not match config"
+  grep -q "\"port\": $PORT_XHTTP," "$OUT"                || bad "xhttp port does not match config"
+fi
+# xhttp-reality contract only when the inbound is present
+if grep -q '"tag": "xhttp-reality-in"' "$OUT"; then
+  grep -q "\"port\": $PORT_XHTTP_REALITY," "$OUT"        || bad "xhttp-reality port does not match config"
+fi
 [ "$fail" = 0 ] || die 2 "xray contract check failed"
 
 # --------------------------------------------------------------- xray -test
@@ -219,26 +280,38 @@ if [ -z "$XRAY_BIN" ] && [ -x "$BIN_CFG" ]; then XRAY_BIN=$BIN_CFG; fi
 if [ -z "$XRAY_BIN" ] && command -v xray >/dev/null 2>&1; then XRAY_BIN=$(command -v xray); fi
 
 say ""
-if [ -n "$XRAY_BIN" ] && [ -x "$XRAY_BIN" ]; then
-  ver=$("$XRAY_BIN" version 2>/dev/null | head -1)
-  say "xray binary      : $XRAY_BIN ($ver)"
-  # xray -test still opens the error log: point it at a throwaway dir so check
-  # mode never needs /var/log to exist and never touches the host.
-  td=$(mktemp -d)
-  mkdir -p "$td/logs"
-  test_conf="$td/test.json"
-  sed "s|/var/log/proxyforge-xray|$td/logs|g" "$OUT" > "$test_conf"
-  if "$XRAY_BIN" run -test -config "$test_conf" >/dev/null 2>&1; then
-    rm -rf "$td"
-    say "xray -test       : ok"
+if [ "$ACTION" = check ]; then
+  # In check mode, certs are not yet issued (edge role runs later in apply phase).
+  # xray -test requires cert files to exist, so skip it here.
+  if [ -n "$XRAY_BIN" ] && [ -x "$XRAY_BIN" ]; then
+    ver=$("$XRAY_BIN" version 2>/dev/null | head -1)
+    say "xray binary      : $XRAY_BIN ($ver)"
   else
-    "$XRAY_BIN" run -test -config "$test_conf" 2>&1 | sed 's/^/  /' >&2 || true
-    rm -rf "$td"
-    die 3 "xray rejected the assembled config"
+    say "xray binary      : not found (set --xray-bin or xray.binPath)"
   fi
+  say "xray -test       : skipped in check mode (certs not yet issued)"
 else
-  say "xray binary      : not found (set --xray-bin or xray.binPath)"
-  say "xray -test       : skipped"
+  if [ -n "$XRAY_BIN" ] && [ -x "$XRAY_BIN" ]; then
+    ver=$("$XRAY_BIN" version 2>/dev/null | head -1)
+    say "xray binary      : $XRAY_BIN ($ver)"
+    # xray -test still opens the error log: point it at a throwaway dir so check
+    # mode never needs /var/log to exist and never touches the host.
+    td=$(mktemp -d)
+    mkdir -p "$td/logs"
+    test_conf="$td/test.json"
+    sed "s|/var/log/proxyforge-xray|$td/logs|g" "$OUT" > "$test_conf"
+    if "$XRAY_BIN" run -test -config "$test_conf" >/dev/null 2>&1; then
+      rm -rf "$td"
+      say "xray -test       : ok"
+    else
+      "$XRAY_BIN" run -test -config "$test_conf" 2>&1 | sed 's/^/  /' >&2 || true
+      rm -rf "$td"
+      die 3 "xray rejected the assembled config"
+    fi
+  else
+    say "xray binary      : not found (set --xray-bin or xray.binPath)"
+    say "xray -test       : skipped"
+  fi
 fi
 
 [ "$ACTION" = check ] && { say ""; say "check passed. Nothing was written. Re-run with --apply to install."; exit 0; }

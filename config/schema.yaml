@@ -29,6 +29,8 @@ reality.shortId: string required ^([0-9a-f]{2}){0,8}$
 reality.clientFingerprint: enum:chrome,firefox,safari,ios,android,edge,random required
 reality.minClientVer: string required ^[0-9]+\.[0-9]+\.[0-9]+$
 reality.publicKey: string required ^[A-Za-z0-9_-]{43}=?$
+reality.assets.publicKey: string optional ^[A-Za-z0-9_-]{43}=?$
+reality.assets.shortId: string optional ^([0-9a-f]{2}){0,8}$
 
 # --- xhttp ------------------------------------------------------------------
 xhttp.path: string required ^/[A-Za-z0-9._~/-]{0,64}$

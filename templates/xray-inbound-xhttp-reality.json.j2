@@ -1,0 +1,41 @@
+{
+  "tag": "xhttp-reality-in",
+  "listen": "127.0.0.1",
+  "port": {{ port.xhttpReality }},
+  "protocol": "vless",
+  "settings": {
+    "clients": [
+      {
+        "id": "{{ xray.uuid }}",
+        "email": "{{ subscription.title }}-xhttp-reality"
+      }
+    ],
+    "decryption": "none"
+  },
+  "streamSettings": {
+    "network": "xhttp",
+    "security": "reality",
+    "realitySettings": {
+      "show": false,
+      "xver": 0,
+      "dest": "{{ reality.dest }}",
+      "serverNames": ["{{ domain.assets }}"],
+      "privateKey": "@@ASSETS_PRIVATE_KEY@@",
+      "shortIds": ["{{ reality.assets.shortId }}"],
+      "settings": {
+        "publicKey": "{{ reality.assets.publicKey }}",
+        "fingerprint": "{{ reality.clientFingerprint }}",
+        "spiderX": "{{ xhttpReality.spiderX }}",
+        "serverName": ""
+      }
+    },
+    "xhttpSettings": {
+      "path": "{{ xhttpReality.path }}",
+      "mode": "{{ xhttpReality.mode }}",
+      "host": "{{ domain.assets }}"
+    }
+  },
+  "sniffing": {
+    "enabled": false
+  }
+}

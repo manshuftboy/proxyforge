@@ -52,10 +52,15 @@ err() { printf 'error: %s\n' "$*" >&2; }
 die() { local rc=$1; shift; err "$*"; exit "$rc"; }
 
 # ------------------------------------------------------------- cert plumbing ---
-acme_names() {  # every hostname the certificate must cover (primary cert)
+acme_names() {  # hostnames for the PRIMARY certificate (edge + panel)
   printf '%s\n' "$DOMAIN_PROXY"
   [ "$PANEL_DOMAIN" = "$DOMAIN_PROXY" ] || printf '%s\n' "$PANEL_DOMAIN"
   # domain.cdn is issued separately (see issue_cdn_cert)
+}
+
+acme_vhost_names() {  # all hostnames that need webroot challenges (for ACME vhost server_name)
+  acme_names
+  [ -n "$DOMAIN_CDN" ] && printf '%s\n' "$DOMAIN_CDN"
 }
 
 cdn_cert_names() {  # hostnames for domain.cdn cert (only when set)
@@ -81,7 +86,7 @@ EOF
 install_acme_vhost() {  # plain HTTP on :80, challenge only, everything else 301
   install -d -m 0755 "$WEBROOT/.well-known/acme-challenge"
   local names
-  names=$(acme_names | tr '\n' ' ' | sed 's/ *$//')
+  names=$(acme_vhost_names | tr '\n' ' ' | sed 's/ *$//')
   cat > "$ACME_CONF" <<EOF
 # managed by proxyforge/roles/edge — ACME http-01 (plain :80, never TLS)
 server {

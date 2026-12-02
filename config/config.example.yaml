@@ -36,8 +36,14 @@ reality.destMode: selfsteal
 reality.dest: 127.0.0.1:8443
 # hex, even length, <= 16 chars. bootstrap.sh generates one.
 reality.shortId: 0123456789abcdef
+# base64 public key (43/44 chars). bootstrap.sh generates the keypair.
+reality.publicKey: CHANGE_ME_PUBLIC_KEY_43_CHARS_BASE64
 reality.clientFingerprint: chrome
 reality.minClientVer: 26.3.27
+# optional: separate REALITY keypair for domain.assets (XHTTP+REALITY inbound)
+# bootstrap.sh generates these when domain.assets is set and different from domain.proxy.
+reality.assets.publicKey: ""
+reality.assets.shortId: ""
 
 # --- xhttp (CDN bridge) ----------------------------------------------------
 # MUST be random and unique. bootstrap.sh generates one; never ship a default.

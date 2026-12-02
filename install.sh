@@ -153,7 +153,9 @@ ask DOMAIN_PANEL "domain.panel (3x-ui panel subdomain, e.g. panel.example.com)" 
 DOMAIN_PANEL=$(lcase "$DOMAIN_PANEL")
 ask DOMAIN_CDN "domain.cdn (XHTTP/CDN subdomain, optional, e.g. cdn.example.com)" "cdn.example.com"
 DOMAIN_CDN=$(lcase "$DOMAIN_CDN")
-ask DOMAIN_ASSETS "domain.assets (XHTTP+REALITY subdomain, optional, e.g. assets.example.com)" "assets.example.com"
+# domain.assets defaults to assets.<root_domain> so a single Enter enables it
+DOMAIN_MAIN=$(printf '%s' "$DOMAIN_PROXY" | sed 's/^[^.]*\.//')
+ask DOMAIN_ASSETS "domain.assets (XHTTP+REALITY subdomain, optional, e.g. assets.$DOMAIN_MAIN)" "assets.$DOMAIN_MAIN"
 DOMAIN_ASSETS=$(lcase "$DOMAIN_ASSETS")
 ask DOMAIN_SUB "domain.sub (subscription subdomain, optional, defaults to domain.panel)" ""
 DOMAIN_SUB=$(lcase "$DOMAIN_SUB")
@@ -242,7 +244,7 @@ cat <<PLAN
           curl openssl dnsutils netcat-openbsd jq
   2. sysctl: BBR + buffers (/etc/sysctl.d/99-proxyforge.conf)
   3. ufw: allow $SSH_PORT/tcp, 443/tcp$( [ "$HYSTERIA_ENABLED" = true ] && echo ', 443/udp' )
-  4. dns check, certbot for $DOMAIN_PROXY and $DOMAIN_PANEL (80/tcp opened only for issuance)
+  4. dns check; certs issued by edge role via webroot (port 80 kept open for ACME)
   5. scripts/bootstrap.sh + wizard values -> config/config.yaml
   6. scripts/render.sh --check
   7. roles: panel (3x-ui $PANEL_TAG), hysteria, botguard, edge
@@ -264,6 +266,26 @@ fi
 step "packages"
 export DEBIAN_FRONTEND=noninteractive
 run apt-get update -qq
+
+# Optionally upgrade nginx on Ubuntu 22.04 (nginx 1.18) to nginx.org's 1.24+
+# for ssl_reject_handshake support and better DPI resistance.
+# Controlled by NGINX_UPGRADE env: auto (default, upgrade if version < 1.19.4), yes, no
+NGINX_UPGRADE=${NGINX_UPGRADE:-auto}
+if [ -f /etc/os-release ]; then
+  . /etc/os-release
+  if [ "${ID}" = "ubuntu" ] && [ "${VERSION_ID}" = "22.04" ] && [ "$DRY_RUN" = 0 ]; then
+    # Pre-add nginx.org repo so apt install pulls the newer version
+    if [ "$NGINX_UPGRADE" = "auto" ] || [ "$NGINX_UPGRADE" = "yes" ]; then
+      say "Ubuntu 22.04 detected: adding nginx.org repository for nginx 1.24+ (ssl_reject_handshake support)"
+      run apt-get install -y -qq curl gnupg2 ca-certificates lsb-release
+      run curl -fsSL https://nginx.org/keys/nginx_signing.key | gpg --dearmor -o /usr/share/keyrings/nginx-archive-keyring.gpg
+      echo "deb [signed-by=/usr/share/keyrings/nginx-archive-keyring.gpg] http://nginx.org/packages/ubuntu $(lsb_release -cs) nginx" \
+        > /etc/apt/sources.list.d/nginx.list
+      run apt-get update -qq
+    fi
+  fi
+fi
+
 run apt-get install -y -qq nginx libnginx-mod-stream certbot ufw sqlite3 \
     python3 python3-yaml curl openssl dnsutils netcat-openbsd jq ca-certificates
 
@@ -291,22 +313,6 @@ run ufw deny 2053/tcp >/dev/null 2>&1 || true
 run ufw deny 2096/tcp >/dev/null 2>&1 || true
 run ufw --force enable
 
-# ------------------------------------------------------------------ certbot ---
-step "certificate"
-# Stop nginx (if running) before certbot --standalone to free port 80
-if systemctl is-active --quiet nginx; then run systemctl stop nginx; fi
-run ufw allow 80/tcp
-run certbot certonly --standalone --non-interactive --agree-tos \
-    --email "$CERT_EMAIL" -d "$DOMAIN_PROXY" -d "$DOMAIN_PANEL" -d "$DOMAIN_CDN"
-# Keep port 80 open for edge role webroot ACME renewal
-# run ufw delete allow 80/tcp  <-- removed; edge needs 80 for webroot renewal
-install -d -m 0755 /etc/letsencrypt/renewal-hooks/deploy
-cat > /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh <<'EOF'
-#!/bin/sh
-systemctl reload nginx 2>/dev/null || true
-EOF
-chmod 0755 /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh
-
 # ----------------------------------------------------------------- bootstrap ---
 step "config"
 # every bootstrap prompt is pre-answered: stdin is /dev/null, so nothing can block
@@ -316,6 +322,7 @@ EDGE_LISTEN_PORT=443 PORT_REALITY=9443 PORT_MASQ=8443 PORT_XHTTP=9444 PORT_XHTTP
 REALITY_DEST_MODE="$REALITY_MODE" REALITY_FP=chrome \
 HYSTERIA_OBFS=salamander HYSTERIA_HOP=false HYSTERIA_PORT=443 \
 HYSTERIA_SNIGUARD=disable HYSTERIA_MASQ="https://$DOMAIN_MASQ/" \
+HYSTERIA_GEOIP="/usr/local/x-ui/bin/geoip.dat" \
 BOTGUARD_RATE=10r/s BOTGUARD_BURST=20 BOTGUARD_CIDRS="" \
 SUB_TITLE=proxyforge SUB_BASEURL="https://$DOMAIN_SUB/" \
 SUB_CLIENTS="$INITIAL_CLIENT" SUB_AUTH="$SUB_AUTH" \

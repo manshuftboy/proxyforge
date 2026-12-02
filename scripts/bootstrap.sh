@@ -305,7 +305,8 @@ if [ -n "${DOMAIN_ASSETS:-}" ]; then
   [ -n "$ASSETS_PRIV" ] && [ -n "$ASSETS_PUB" ] || die "assets key generation failed"
   printf '%s\n' "$ASSETS_PRIV" > "$KABS/reality_x25519_assets.priv"
   printf '%s\n' "$ASSETS_PUB"  > "$KABS/reality_x25519_assets.pub"
-  openssl rand -hex 8 > "$KABS/reality_assets.shortid"
+  ASSETS_SHORTID=$(openssl rand -hex 8)
+  printf '%s\n' "$ASSETS_SHORTID" > "$KABS/reality_assets.shortid"
   note "generated XHTTP+REALITY keys for $DOMAIN_ASSETS"
 fi
 openssl rand -base64 24 | tr -d '\n' > "$KABS/hysteria.pass"
@@ -380,6 +381,8 @@ reality.shortId: $REALITY_SHORTID
 reality.clientFingerprint: $REALITY_FP
 reality.minClientVer: 26.3.27
 reality.publicKey: $REALITY_PUB
+reality.assets.publicKey: $ASSETS_PUB
+reality.assets.shortId: $ASSETS_SHORTID
 
 xhttp.path: $XHTTP_PATH
 xhttp.mode: packet-up

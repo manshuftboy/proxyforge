@@ -191,6 +191,7 @@ ACME_EMAIL=$(cfg_get edge.acmeEmail)
 PORT_MASQ=$(cfg_get port.masq)
 PORT_REALITY=$(cfg_get port.reality)
 PORT_XHTTP=$(cfg_get port.xhttp)
+PORT_XHTTP_REALITY=$(cfg_get port.xhttpReality)
 EDGE_PORT=$(cfg_get edge.listenPort)
 CERT=$(cfg_get tls.certFile)
 KEY=$(cfg_get tls.keyFile)
@@ -203,6 +204,8 @@ PANEL_DOMAIN_CFG=$(cfg_get panel.domain)
 
 # domain.cdn from config (optional for XHTTP)
 DOMAIN_CDN=$(cfg_get domain.cdn)
+# domain.assets from config (optional for XHTTP+REALITY)
+DOMAIN_ASSETS=$(cfg_get domain.assets)
 
 for v in DOMAIN_PROXY PORT_MASQ PORT_REALITY EDGE_PORT CERT KEY; do
   [ -n "${!v}" ] || die 2 "config is missing a value for $v"
@@ -268,6 +271,7 @@ need_re() { grep -qE -- "$2" "$1" || bad "$(basename "$1"): expected /$2/"; }
 
 need "$STREAM_CONF" "listen $EDGE_PORT;"
 need "$STREAM_CONF" "ssl_preread on;"
+# map entries (the actual SNI routing) - no server_name in stream block
 DM=${DOMAIN_PROXY//./[.]}
 need_re "$STREAM_CONF" "^[[:space:]]*default[[:space:]]+127[.]0[.]0[.]1:$PORT_MASQ;"
 need_re "$STREAM_CONF" "^[[:space:]]*$DM[[:space:]]+127[.]0[.]0[.]1:$PORT_REALITY;"
@@ -281,6 +285,15 @@ if [ -n "${DOMAIN_CDN:-}" ]; then
   CD=${DOMAIN_CDN//./[.]}
   need_re "$STREAM_CONF" "^[[:space:]]*$CD[[:space:]]+127[.]0[.]0[.]1:$PORT_XHTTP;"
 fi
+# domain.assets SNI route to XHTTP+REALITY port (only when set)
+if [ -n "${DOMAIN_ASSETS:-}" ]; then
+  AD=${DOMAIN_ASSETS//./[.]}
+  need_re "$STREAM_CONF" "^[[:space:]]*$AD[[:space:]]+127[.]0[.]0[.]1:$PORT_XHTTP_REALITY;"
+fi
+# single stream server block (no server_name), default_server reject block
+need "$STREAM_CONF" "proxy_pass \$pf_edge_upstream;"
+need "$STREAM_CONF" "default_server;"
+need "$STREAM_CONF" "ssl_reject_handshake on;"
 
 # HTTP contract (version-aware)
 need "$HTTP_CONF" "return 444;"
@@ -321,9 +334,10 @@ if [ "$PANEL_DOMAIN" != "$DOMAIN_PROXY" ]; then
   fi
 fi
 
-# exactly one public listener in the rendered edge config
-out_public=$(grep -cE "^[[:space:]]*listen[[:space:]]+$EDGE_PORT;" "$STREAM_CONF" || true)
-[ "$out_public" = 1 ] || bad "expected exactly one 'listen $EDGE_PORT' in the stream config"
+# exactly two stream server blocks (main + reject), each with IPv4+IPv6 listen
+# count server { blocks in stream context
+server_blocks=$(grep -cE "^[[:space:]]*server[[:space:]]*\{" "$STREAM_CONF" || true)
+[ "$server_blocks" = 2 ] || bad "expected exactly two stream server blocks (main + reject), got $server_blocks"
 
 [ "$fail" = 0 ] || die 2 "edge contract check failed"
 

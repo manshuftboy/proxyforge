@@ -70,7 +70,21 @@ dns_targets() {  # every hostname Certbot will request (certbot targets only)
     printf '%s\n' "$DOMAIN_SUB"
   fi
   # domain.cdn is NOT a certbot target (Origin-terminated TLS, cert issued by edge role)
+  # domain.assets is NOT a certbot target (XHTTP+REALITY uses REALITY handshake, no TLS cert)
   return 0
+}
+
+check_dns_assets() {  # verify A record for domain.assets when set
+  local name got bad=0
+  command -v dig >/dev/null 2>&1 || { note "dig absent: A records not checked"; return 0; }
+  [ -n "$SERVER_IP" ] || { note "public IP unknown: A records not checked"; return 0; }
+  [ -n "${DOMAIN_ASSETS:-}" ] || return 0
+  name="$DOMAIN_ASSETS"
+  got=$(dig +short A "$name" 2>/dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -1)
+  if [ "$got" = "$SERVER_IP" ]; then note "dns: $name -> $got ok"; return 0; fi
+  printf 'error: A record for %s is "%s" but this server is "%s"\n'     "$name" "${got:-<none>}" "$SERVER_IP" >&2
+  bad=$((bad+1))
+  [ "$bad" = 0 ] || die "fix the A record(s) above (or pass --skip-dns) -- nothing was written"
 }
 
 check_dns() {
@@ -146,6 +160,7 @@ ask DOMAIN_MAIN      'Base domain (apex @ is not used)' example.com
 ask DOMAIN_PROXY     'REALITY subdomain (domain.proxy)'   "edge.$DOMAIN_MAIN"
 ask DOMAIN_PANEL     'Panel subdomain (panel.domain)'     "panel.$DOMAIN_MAIN"
 ask DOMAIN_CDN       'CDN/XHTTP subdomain (optional, domain.cdn)' "cdn.$DOMAIN_MAIN"
+ask DOMAIN_ASSETS    'XHTTP+REALITY subdomain (optional, domain.assets)' "assets.$DOMAIN_MAIN"
 ask DOMAIN_SUB       'Subscription subdomain (optional, domain.sub)' ""
 ask EDGE_ACME_EMAIL  'ACME contact email'               "admin@$DOMAIN_MAIN"
 
@@ -200,6 +215,10 @@ done
 if [ -n "$DOMAIN_CDN" ]; then
   [[ $DOMAIN_CDN =~ $dn_re ]] || bad "DOMAIN_CDN is not a valid lowercase domain: $DOMAIN_CDN"
 fi
+# domain.assets is optional: empty disables the XHTTP+REALITY bridge cleanly.
+if [ -n "$DOMAIN_ASSETS" ]; then
+  [[ $DOMAIN_ASSETS =~ $dn_re ]] || bad "DOMAIN_ASSETS is not a valid lowercase domain: $DOMAIN_ASSETS"
+fi
 # domain.sub is optional
 if [ -n "$DOMAIN_SUB" ]; then
   [[ $DOMAIN_SUB =~ $dn_re ]] || bad "DOMAIN_SUB is not a valid lowercase domain: $DOMAIN_SUB"
@@ -209,6 +228,9 @@ if [ "$DOMAIN_PROXY" = "$DOMAIN_MAIN" ]; then
 fi
 if [ -n "$DOMAIN_CDN" ] && { [ "$DOMAIN_CDN" = "$DOMAIN_MAIN" ] || [ "$DOMAIN_CDN" = "$DOMAIN_PROXY" ] || [ "$DOMAIN_CDN" = "$DOMAIN_PANEL" ]; }; then
   bad "domain.cdn must be distinct from main/proxy/panel"
+fi
+if [ -n "$DOMAIN_ASSETS" ] && { [ "$DOMAIN_ASSETS" = "$DOMAIN_MAIN" ] || [ "$DOMAIN_ASSETS" = "$DOMAIN_PROXY" ] || [ "$DOMAIN_ASSETS" = "$DOMAIN_PANEL" ] || [ "$DOMAIN_ASSETS" = "$DOMAIN_CDN" ]; }; then
+  bad "domain.assets must be distinct from main/proxy/panel/cdn"
 fi
 if [ "$PORT_REALITY" = "$PORT_MASQ" ]; then bad "port.reality and port.masq collide"; fi
 if [ "$PORT_XHTTP" = "$PORT_REALITY" ]; then bad "port.xhttp and port.reality collide"; fi
@@ -239,6 +261,7 @@ case $HYSTERIA_OBFS in none|salamander|gecko) ;; *) bad "hysteria.obfs must be n
 # Order matters: open the ports before anyone tries an ACME challenge.
 [ "$SKIP_UFW" = 1 ] || open_firewall
 [ "$SKIP_DNS" = 1 ] || check_dns
+[ "$SKIP_DNS" = 1 ] || check_dns_assets
 
 # ------------------------------------------------------------- key material --
 umask 077
@@ -265,6 +288,26 @@ fi
 printf '%s\n' "$REALITY_PRIV" > "$KABS/reality_x25519.priv"
 printf '%s\n' "$REALITY_PUB"  > "$KABS/reality_x25519.pub"
 openssl rand -hex 8              > "$KABS/reality.shortid"
+
+# XHTTP+REALITY (assets) keys - generate when domain.assets is set
+if [ -n "${DOMAIN_ASSETS:-}" ]; then
+  if command -v xray >/dev/null 2>&1; then
+    out=$(xray x25519)
+    ASSETS_PRIV=$(printf '%s\n' "$out" | awk -F': *' 'tolower($1) ~ /private/ {print $2}')
+    ASSETS_PUB=$(printf '%s\n' "$out" | awk -F': *' 'tolower($1) ~ /public/  {print $2}')
+  else
+    tmp=$(mktemp)
+    openssl genpkey -algorithm X25519 -out "$tmp" 2>/dev/null
+    ASSETS_PRIV=$(openssl pkey -in "$tmp" -outform DER 2>/dev/null | tail -c 32 | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+    ASSETS_PUB=$(openssl pkey -in "$tmp" -pubout -outform DER 2>/dev/null | tail -c 32 | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+    rm -f "$tmp"
+  fi
+  [ -n "$ASSETS_PRIV" ] && [ -n "$ASSETS_PUB" ] || die "assets key generation failed"
+  printf '%s\n' "$ASSETS_PRIV" > "$KABS/reality_x25519_assets.priv"
+  printf '%s\n' "$ASSETS_PUB"  > "$KABS/reality_x25519_assets.pub"
+  openssl rand -hex 8 > "$KABS/reality_assets.shortid"
+  note "generated XHTTP+REALITY keys for $DOMAIN_ASSETS"
+fi
 openssl rand -base64 24 | tr -d '\n' > "$KABS/hysteria.pass"
 [ "$HYSTERIA_OBFS" = none ] || openssl rand -base64 24 | tr -d '\n' > "$KABS/hysteria.obfs"
 openssl rand -hex 8              > "$KABS/xhttp.path"
@@ -320,6 +363,7 @@ domain.main: $DOMAIN_MAIN
 domain.proxy: $DOMAIN_PROXY
 domain.panel: $PANEL_DOMAIN
 domain.cdn: $DOMAIN_CDN
+domain.assets: $DOMAIN_ASSETS
 domain.sub: $DOMAIN_SUB
 
 edge.listenPort: $EDGE_LISTEN_PORT
@@ -341,6 +385,10 @@ xhttp.path: $XHTTP_PATH
 xhttp.mode: packet-up
 xhttp.certFile: $XHTTP_CERT
 xhttp.keyFile: $XHTTP_KEY
+
+xhttpReality.path: /
+xhttpReality.mode: auto
+xhttpReality.spiderX: /docs
 
 hysteria.obfs: $HYSTERIA_OBFS
 hysteria.portHopping: $HYSTERIA_HOP
@@ -385,6 +433,7 @@ panel.subPort: $PANEL_SUBPORT
 panel.subPath: $PANEL_SUBPATH
 panel.inboundReality: true
 panel.inboundXhttp: true
+panel.inboundXhttpReality: $([ -n "${DOMAIN_ASSETS:-}" ] && echo true || echo false)
 panel.inboundHysteria: false
 
 keys.dir: $KEYS_DIR

@@ -353,8 +353,8 @@ settings = {
     # They are kept for backward compatibility only.
     "username":      cfg["panel.username"],
     "password":      cfg["panel.password"],
-}
     "xrayTemplateConfig": {"routing":{"domainStrategy":"AsIs","rules":[{"inboundTag":["api"],"outboundTag":"api","type":"field"},{"ip":["geoip:private"],"outboundTag":"blocked","type":"field"},{"ip":["geoip:ir"],"outboundTag":"blocked","type":"field"},{"protocol":["bittorrent"],"outboundTag":"blocked","type":"field"}]},"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"action":"block","ip":["geoip:private"]},{"action":"allow"}]},"tag":"direct"},{"protocol":"blackhole","settings":{},"tag":"blocked"}]},
+}
 for k, v in settings.items():
     put(k, v)
 

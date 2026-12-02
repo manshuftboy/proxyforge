@@ -14,36 +14,27 @@
 
 map $ssl_preread_server_name $pf_edge_upstream {
     hostnames;
-    default               127.0.0.1:{{ port.masq }};
-    {{ domain.proxy }}    127.0.0.1:{{ port.reality }};
+    default                    127.0.0.1:{{ port.masq }};
+    {{ domain.proxy }}         127.0.0.1:{{ port.reality }};
     #PF-PANEL-SNI-BEGIN
-    {{ panel.domain }}    127.0.0.1:{{ port.masq }};
+    {{ panel.domain }}         127.0.0.1:{{ port.masq }};
     #PF-PANEL-SNI-END
     #PF-CDN-SNI-BEGIN
-    {{ domain.cdn }}      127.0.0.1:{{ port.xhttp }};
+    {{ domain.cdn }}           127.0.0.1:{{ port.xhttp }};
     #PF-CDN-SNI-END
     #PF-XHTTP-REALITY-SNI-BEGIN
-    {{ domain.assets }}    127.0.0.1:{{ port.xhttpReality }};
+    {{ domain.assets }}        127.0.0.1:{{ port.xhttpReality }};
     #PF-XHTTP-REALITY-SNI-END
 }
 
-# Known SNI: route to the right loopback backend via the map above.
-# nginx stream selects a virtual server by SNI (server_name, nginx >= 1.25.5);
-# any name NOT listed here falls through to the default_server below and is
-# rejected before a certificate is chosen.
+# Single stream server: map-based SNI routing works on ALL nginx versions.
+# No server_name directive here — it requires nginx >= 1.25.5 and is unnecessary
+# because the map handles routing. The default_server block below catches
+# unknown SNI / direct IP scans.
 server {
     listen {{ edge.listenPort }};
     listen [::]:{{ edge.listenPort }};
     ssl_preread on;
-    server_name
-        {{ domain.proxy }}
-        #PF-PANEL-SNI-BEGIN
-        {{ panel.domain }}
-        #PF-PANEL-SNI-END
-        #PF-CDN-SNI-BEGIN
-        {{ domain.cdn }}
-        #PF-CDN-SNI-END
-        ;
     proxy_pass $pf_edge_upstream;
 
     # REALITY tunnels are long-lived; do not cut idle sessions short.
@@ -56,6 +47,9 @@ server {
 
 # Unknown SNI / direct IP scan: reject the TLS handshake before a certificate
 # is chosen, so no hostname or cert leaks. Requires nginx >= 1.19.4.
+# On older nginx (Ubuntu 22.04 / 1.18), this block is still valid —
+# ssl_reject_handshake is simply stripped by edge/install.sh at apply time
+# and the cover-site cert + return 444 in the HTTP context handles rejection.
 server {
     listen {{ edge.listenPort }} default_server;
     listen [::]:{{ edge.listenPort }} default_server;

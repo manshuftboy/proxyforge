@@ -559,15 +559,23 @@ if [ "$SKIP_INSTALL" = 0 ]; then
   say "x-ui started (loopback only)"
 
   # --- #17: real login test against seeded credentials
-  # 3x-ui login: POST /<basePath>/login with JSON {"username":"...","password":"..."}
-  # returns 200 + {"success":true} + cookie on success
+  # 3x-ui v3.8.0+ requires CSRF token: GET login page first to obtain cookie,
+  # then POST /login with JSON + X-CSRF-Token header.
   login_test() {
     local base="$1" user="$2" pass="$3" port="$4"
     local url="http://127.0.0.1:${port}${base}/login"
-    local code body
-    code=$(curl -sS -o /tmp/pf_login.json -w '%{http_code}' -X POST "$url" \
+    local code body csrf_token cookie
+    # Step 1: GET login page to establish session and get CSRF token
+    cookie=$(mktemp)
+    curl -sS -c "$cookie" "$url" >/dev/null 2>&1 || true
+    # Extract CSRF token from cookie (3x-ui uses 'csrf_token' cookie)
+    csrf_token=$(grep -E 'csrf_token' "$cookie" | awk '{print $7}' | head -1)
+    # Step 2: POST login with CSRF token
+    code=$(curl -sS -b "$cookie" -o /tmp/pf_login.json -w '%{http_code}' -X POST "$url" \
       -H 'Content-Type: application/json' \
+      ${csrf_token:+-H "X-CSRF-Token: $csrf_token"} \
       -d "{\"username\":\"$user\",\"password\":\"$pass\"}" 2>/dev/null || echo 000)
+    rm -f "$cookie"
     if [ "$code" != "200" ]; then
       say "login test: HTTP $code (expected 200)"
       return 1

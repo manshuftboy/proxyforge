@@ -153,6 +153,8 @@ ask DOMAIN_PANEL "domain.panel (3x-ui panel subdomain, e.g. panel.example.com)" 
 DOMAIN_PANEL=$(lcase "$DOMAIN_PANEL")
 ask DOMAIN_CDN "domain.cdn (XHTTP/CDN subdomain, optional, e.g. cdn.example.com)" "cdn.example.com"
 DOMAIN_CDN=$(lcase "$DOMAIN_CDN")
+ask DOMAIN_ASSETS "domain.assets (XHTTP+REALITY subdomain, optional, e.g. assets.example.com)" "assets.example.com"
+DOMAIN_ASSETS=$(lcase "$DOMAIN_ASSETS")
 ask DOMAIN_SUB "domain.sub (subscription subdomain, optional, defaults to domain.panel)" ""
 DOMAIN_SUB=$(lcase "$DOMAIN_SUB")
 ask MASQ_SITE "cover site (local = bundled site, or a domain to impersonate)" "local"
@@ -222,6 +224,16 @@ if command -v dig >/dev/null 2>&1 && [ -n "${SERVER_IP:-}" ] && [ "$DRY_RUN" = 0
       say "  dns: $DOMAIN_CDN -> ${got:-$SERVER_IP} ok"
     fi
   fi
+
+  # domain.assets — optional, if set must resolve to this server
+  if [ -n "$DOMAIN_ASSETS" ]; then
+    got=$(dig +short A "$DOMAIN_ASSETS" | head -1 || true)
+    if [ "$got" != "$SERVER_IP" ]; then
+      warn "$DOMAIN_ASSETS -> '${got:-<no A record>}' but this host is $SERVER_IP"
+      die 4 "fix DNS first (A record for $DOMAIN_ASSETS must point to $SERVER_IP)"
+    fi
+    say "  dns: $DOMAIN_ASSETS -> $SERVER_IP ok"
+  fi
 fi
 
 step "plan"
@@ -238,6 +250,7 @@ cat <<PLAN
   9. credentials -> $CRED (mode 600)
 
   reality  : $DOMAIN_PROXY   panel: $DOMAIN_PANEL   sub: $DOMAIN_SUB
+  assets   : $DOMAIN_ASSETS
   cover    : $DOMAIN_MASQ ($REALITY_MODE)   panel user: $PANEL_USER
 PLAN
 
@@ -284,7 +297,7 @@ step "certificate"
 if systemctl is-active --quiet nginx; then run systemctl stop nginx; fi
 run ufw allow 80/tcp
 run certbot certonly --standalone --non-interactive --agree-tos \
-    --email "$CERT_EMAIL" -d "$DOMAIN_PROXY"
+    --email "$CERT_EMAIL" -d "$DOMAIN_PROXY" -d "$DOMAIN_PANEL" -d "$DOMAIN_CDN"
 # Keep port 80 open for edge role webroot ACME renewal
 # run ufw delete allow 80/tcp  <-- removed; edge needs 80 for webroot renewal
 install -d -m 0755 /etc/letsencrypt/renewal-hooks/deploy
@@ -297,9 +310,9 @@ chmod 0755 /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh
 # ----------------------------------------------------------------- bootstrap ---
 step "config"
 # every bootstrap prompt is pre-answered: stdin is /dev/null, so nothing can block
-DOMAIN_MAIN="$DOMAIN_MAIN" DOMAIN_PROXY="$DOMAIN_PROXY" DOMAIN_CDN="$DOMAIN_CDN" \
+DOMAIN_MAIN="$DOMAIN_MAIN" DOMAIN_PROXY="$DOMAIN_PROXY" DOMAIN_CDN="$DOMAIN_CDN" DOMAIN_ASSETS="$DOMAIN_ASSETS" \
 DOMAIN_MASQ="$DOMAIN_MASQ" EDGE_ACME_EMAIL="$CERT_EMAIL" \
-EDGE_LISTEN_PORT=443 PORT_REALITY=9443 PORT_MASQ=8443 PORT_XHTTP=9444 \
+EDGE_LISTEN_PORT=443 PORT_REALITY=9443 PORT_MASQ=8443 PORT_XHTTP=9444 PORT_XHTTP_REALITY=9446 \
 REALITY_DEST_MODE="$REALITY_MODE" REALITY_FP=chrome \
 HYSTERIA_OBFS=salamander HYSTERIA_HOP=false HYSTERIA_PORT=443 \
 HYSTERIA_SNIGUARD=disable HYSTERIA_MASQ="https://$DOMAIN_MASQ/" \

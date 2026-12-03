@@ -457,6 +457,10 @@ install_deploy_hook
 # The http-01 answer has to be live BEFORE Certbot runs, otherwise webroot
 # issuance (and every renewal) fails on an unreachable challenge.
 install_acme_vhost
+# Ensure UFW allows 80/tcp for ACME challenges (idempotent, safe if ufw inactive)
+if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
+  ufw allow 80/tcp >/dev/null 2>&1 || true
+fi
 if nginx -t 2>/dev/null; then
   if systemctl is-active --quiet nginx 2>/dev/null; then
     systemctl reload nginx 2>/dev/null || true

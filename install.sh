@@ -243,7 +243,7 @@ cat <<PLAN
   1. apt: nginx libnginx-mod-stream certbot ufw sqlite3 python3 python3-yaml
           curl openssl dnsutils netcat-openbsd jq
   2. sysctl: BBR + buffers (/etc/sysctl.d/99-proxyforge.conf)
-  3. ufw: allow $SSH_PORT/tcp, 443/tcp$( [ "$HYSTERIA_ENABLED" = true ] && echo ', 443/udp' )
+  3. ufw: allow $SSH_PORT/tcp, 80/tcp, 443/tcp$( [ "$HYSTERIA_ENABLED" = true ] && echo ', 443/udp' )
   4. dns check; certs issued by edge role via webroot (port 80 kept open for ACME)
   5. scripts/bootstrap.sh + wizard values -> config/config.yaml
   6. scripts/render.sh --check
@@ -306,6 +306,7 @@ run ufw --force reset >/dev/null 2>&1 || true
 run ufw default deny incoming
 run ufw default allow outgoing
 run ufw allow "$SSH_PORT/tcp"
+run ufw allow 80/tcp
 run ufw allow 443/tcp
 if [ "$HYSTERIA_ENABLED" = true ]; then run ufw allow 443/udp; fi
 # Defense in depth: panel ports (2053 HTTP, 2096 sub) bind to 127.0.0.1 but block externally

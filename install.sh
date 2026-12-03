@@ -247,7 +247,7 @@ cat <<PLAN
   4. dns check; certs issued by edge role via webroot (port 80 kept open for ACME)
   5. scripts/bootstrap.sh + wizard values -> config/config.yaml
   6. scripts/render.sh --check
-  7. roles: panel (3x-ui $PANEL_TAG), hysteria, botguard, edge
+  7. roles: panel (3x-ui $PANEL_TAG)$( [ "$HYSTERIA_ENABLED" = true ] && echo ', hysteria' ), botguard, edge
   8. scripts/status.sh + roles/verify/check.sh
   9. credentials -> $CRED (mode 600)
 
@@ -328,6 +328,7 @@ SUB_TITLE=proxyforge SUB_BASEURL="https://$DOMAIN_SUB/" \
 SUB_CLIENTS="$INITIAL_CLIENT" SUB_AUTH="$SUB_AUTH" \
 PANEL_ENABLED=true PANEL_PORT=2053 PANEL_SUBPORT=2096 PANEL_USER="$PANEL_USER" \
 KEYS_DIR=config/keys \
+HYSTERIA_ENABLED="$HYSTERIA_ENABLED" \
   run scripts/bootstrap.sh --force </dev/null
 
 # wizard values that bootstrap does not model, written with python (idempotent)

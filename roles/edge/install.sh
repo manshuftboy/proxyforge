@@ -338,10 +338,10 @@ if [ "$PANEL_DOMAIN" != "$DOMAIN_PROXY" ]; then
   fi
 fi
 
-# exactly two stream server blocks (main + reject), each with IPv4+IPv6 listen
+# exactly one stream server block (map-based routing), no reject block in stream
 # count server { blocks in stream context
 server_blocks=$(grep -cE "^[[:space:]]*server[[:space:]]*\{" "$STREAM_CONF" || true)
-[ "$server_blocks" = 2 ] || bad "expected exactly two stream server blocks (main + reject), got $server_blocks"
+[ "$server_blocks" = 1 ] || bad "expected exactly one stream server block, got $server_blocks"
 
 [ "$fail" = 0 ] || die 2 "edge contract check failed"
 

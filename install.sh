@@ -330,16 +330,19 @@ SUB_CLIENTS="$INITIAL_CLIENT" SUB_AUTH="$SUB_AUTH" \
 PANEL_ENABLED=true PANEL_PORT=2053 PANEL_SUBPORT=2096 PANEL_USER="$PANEL_USER" \
 KEYS_DIR=config/keys \
 HYSTERIA_ENABLED="$HYSTERIA_ENABLED" \
+DOMAIN_PANEL="$DOMAIN_PANEL" PANEL_DOMAIN="$DOMAIN_PANEL" \
   run scripts/bootstrap.sh --force </dev/null
 
 # wizard values that bootstrap does not model, written with python (idempotent)
-/usr/bin/python3 - "$ROOT/config/config.yaml" "$PANEL_ENABLED" "$HYSTERIA_ENABLED" "$DOMAIN_PROXY" <<'PY'
+/usr/bin/python3 - "$ROOT/config/config.yaml" "$PANEL_ENABLED" "$HYSTERIA_ENABLED" "$DOMAIN_PROXY" "$DOMAIN_PANEL" <<'PY'
 import re, sys
-cfg_p, panel_on, hy_on, domain_proxy = sys.argv[1:5]
+cfg_p, panel_on, hy_on, domain_proxy, domain_panel = sys.argv[1:6]
 want = {
     "panel.enabled": panel_on,
     "panel.bind": "127.0.0.1",
     "panel.subBind": "127.0.0.1",
+    "domain.panel": domain_panel,
+    "panel.domain": domain_panel,
     "tls.certFile": f"/etc/letsencrypt/live/{domain_proxy}/fullchain.pem",
     "tls.keyFile": f"/etc/letsencrypt/live/{domain_proxy}/privkey.pem",
     "hysteria.listenPort": "443",

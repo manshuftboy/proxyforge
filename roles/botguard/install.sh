@@ -263,7 +263,11 @@ fi
 
 sleep 1
 if command -v ss >/dev/null 2>&1 && ! ss -ltnH "sport = :$EDGE_PORT" 2>/dev/null | grep -q .; then
-  die 3 "configs installed but nothing is listening on :$EDGE_PORT (conflicting :80/:$EDGE_PORT listener is the usual cause)"
+  if [ -f /etc/nginx/stream.d/proxyforge-edge.conf ]; then
+    die 3 "configs installed but nothing is listening on :$EDGE_PORT (conflicting :80/:$EDGE_PORT listener is the usual cause)"
+  else
+    say "note: :$EDGE_PORT not listening yet (edge role pending)"
+  fi
 fi
 say "confirmed listening on :$EDGE_PORT"
 

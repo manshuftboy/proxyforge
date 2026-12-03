@@ -57,9 +57,12 @@ open_firewall() {
   fi
   # Port 80 is managed by install.sh (for certbot standalone) and edge role (webroot ACME).
   # bootstrap does NOT open/close port 80 to avoid conflicts.
-  for r in "$SSH_PORT/tcp" 443/tcp 443/udp; do
+  for r in "$SSH_PORT/tcp" 443/tcp; do
     if ufw allow "$r" >/dev/null 2>&1; then note "ufw allow $r"; else note "ufw allow $r failed"; fi
   done
+  if [ "$HYSTERIA_ENABLED" = true ]; then
+    if ufw allow 443/udp >/dev/null 2>&1; then note "ufw allow 443/udp"; else note "ufw allow 443/udp failed"; fi
+  fi
   if ufw --force enable >/dev/null 2>&1; then note "ufw enabled"; else note "ufw enable failed (continuing)"; fi
 }
 

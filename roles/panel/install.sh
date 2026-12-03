@@ -616,7 +616,7 @@ if [ "$SKIP_INSTALL" = 0 ]; then
   fi
 
   # --- #19: verify subPort (2096) binds to 127.0.0.1 only (no 0.0.0.0 exposure)
-  if ss -Hltn "sport = :$SUBPORT" 2>/dev/null | grep -q '0.0.0.0'; then
+  if ss -Hltn "sport = :$SUBPORT" 2>/dev/null | awk '{print $4}' | grep -qE '^(0\.0\.0\.0|\*|\[::\]):'; then
     die 3 "panel subPort $SUBPORT bound to 0.0.0.0 — must be 127.0.0.1 only"
   fi
   say "bind check: panel subPort $SUBPORT correctly bound to 127.0.0.1"

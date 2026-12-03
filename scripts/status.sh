@@ -40,9 +40,14 @@ if ! command -v systemctl >/dev/null 2>&1; then
   printf '  n/a    systemctl unavailable (container?) — service state unknown\n'
 else
   if [ "$PANEL_ON" = "true" ]; then
-    UNITS="x-ui:panel-3xui proxyforge-hysteria:hysteria nginx:edge"
+    UNITS="x-ui:panel-3xui nginx:edge"
   else
-    UNITS="proxyforge-xray:xray proxyforge-hysteria:hysteria nginx:edge"
+    UNITS="proxyforge-xray:xray nginx:edge"
+  fi
+  # hysteria unit only if enabled in config
+  HY_ON=$(val_or hysteria.enabled false)
+  if [ "$HY_ON" = "true" ]; then
+    UNITS="proxyforge-hysteria:hysteria $UNITS"
   fi
   for pair in $UNITS; do
     u=${pair%%:*}; label=${pair##*:}
@@ -109,7 +114,10 @@ if command -v ss >/dev/null 2>&1; then
     port_row tcp "$P_REALITY" "xray REALITY (loopback)"
     port_row tcp "$P_XHTTP" "xray XHTTP (loopback)"
   fi
-  port_row udp "$P_HY" "hysteria2 (QUIC)"
+  HY_ON=$(val_or hysteria.enabled false)
+  if [ "$HY_ON" = "true" ]; then
+    port_row udp "$P_HY" "hysteria2 (QUIC)"
+  fi
   if [ "$PANEL_ON" = "true" ]; then
     bind_guard "$P_PANEL" "panel.port"
     bind_guard "$P_SUBPORT" "panel.subPort"

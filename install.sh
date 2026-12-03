@@ -182,7 +182,7 @@ rand_hex() {  # rand_hex BYTES
 
 # generated, never asked
 PANEL_ENABLED=true
-HYSTERIA_ENABLED=true
+HYSTERIA_ENABLED=false
 CERT_EMAIL="admin@$DOMAIN_MAIN"
 PANEL_USER="pf$(rand_hex 3)"
 INITIAL_CLIENT="client-$(rand_hex 3)"
@@ -370,7 +370,8 @@ run scripts/render.sh --out "build/$DOMAIN_PROXY"
 
 # --------------------------------------------------------------------- roles ---
 step "roles (check)"
-ROLES="panel hysteria botguard edge"
+ROLES="panel botguard edge"
+[ "$HYSTERIA_ENABLED" = true ] && ROLES="panel hysteria botguard edge"
 
 for r in $ROLES; do
   run env PANEL_VERSION="$PANEL_TAG" PANEL_DOMAIN="$DOMAIN_PANEL" "roles/$r/install.sh" --check

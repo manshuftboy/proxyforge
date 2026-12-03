@@ -353,10 +353,27 @@ settings = {
     # They are kept for backward compatibility only.
     "username":      cfg["panel.username"],
     "password":      cfg["panel.password"],
-    "xrayTemplateConfig": {"routing":{"domainStrategy":"AsIs","rules":[{"inboundTag":["api"],"outboundTag":"api","type":"field"},{"ip":["geoip:private"],"outboundTag":"blocked","type":"field"},{"ip":["geoip:ir"],"outboundTag":"blocked","type":"field"},{"protocol":["bittorrent"],"outboundTag":"blocked","type":"field"}]},"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"action":"block","ip":["geoip:private"]},{"action":"allow"}]},"tag":"direct"},{"protocol":"blackhole","settings":{},"tag":"blocked"}]},
 }
 for k, v in settings.items():
     put(k, v)
+
+# xrayTemplateConfig must be valid JSON (double quotes), not Python repr
+xray_tpl = {
+    "routing": {
+        "domainStrategy": "AsIs",
+        "rules": [
+            {"inboundTag": ["api"], "outboundTag": "api", "type": "field"},
+            {"ip": ["geoip:private"], "outboundTag": "blocked", "type": "field"},
+            {"ip": ["geoip:ir"], "outboundTag": "blocked", "type": "field"},
+            {"protocol": ["bittorrent"], "outboundTag": "blocked", "type": "field"},
+        ],
+    },
+    "outbounds": [
+        {"protocol": "freedom", "settings": {"finalRules": [{"action": "block", "ip": ["geoip:private"]}, {"action": "allow"}]}, "tag": "direct"},
+        {"protocol": "blackhole", "settings": {}, "tag": "blocked"},
+    ],
+}
+put("xrayTemplateConfig", json.dumps(xray_tpl, separators=(",", ":")))
 
 # Seed users table with bcrypt hash for REAL login
 cur.execute("SELECT 1 FROM users WHERE username=?", (panel_user,))
@@ -554,7 +571,7 @@ PY
 # ------------------------------------------------------------------- start it
 if [ "$SKIP_INSTALL" = 0 ]; then
   systemctl enable --now x-ui >/dev/null 2>&1 || die 3 "x-ui service did not start (journalctl -u x-ui)"
-  sleep 1
+  sleep 3
   systemctl is-active --quiet x-ui || die 3 "x-ui is not active after start"
   say "x-ui started (loopback only)"
 
@@ -577,8 +594,18 @@ if [ "$SKIP_INSTALL" = 0 ]; then
       -d "{\"username\":\"$user\",\"password\":\"$pass\"}" 2>/dev/null || echo 000)
     rm -f "$cookie"
     if [ "$code" != "200" ]; then
-      say "login test: HTTP $code (expected 200)"
-      return 1
+      say "login test: HTTP $code (expected 200) — retrying without CSRF header"
+      # Retry without CSRF token (some versions don't require it)
+      cookie=$(mktemp)
+      curl -sS -c "$cookie" "$url" >/dev/null 2>&1 || true
+      code=$(curl -sS -b "$cookie" -o /tmp/pf_login.json -w '%{http_code}' -X POST "$url" \
+        -H 'Content-Type: application/json' \
+        -d "{\"username\":\"$user\",\"password\":\"$pass\"}" 2>/dev/null || echo 000)
+      rm -f "$cookie"
+      if [ "$code" != "200" ]; then
+        say "login test: HTTP $code (expected 200)"
+        return 1
+      fi
     fi
     if grep -q '"success":true' /tmp/pf_login.json 2>/dev/null; then
       say "login test: PASS (credentials verified)"

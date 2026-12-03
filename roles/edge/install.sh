@@ -496,6 +496,11 @@ fi
 # Origin-terminated TLS cert for domain.cdn (XHTTP) — warn on failure
 issue_cdn_cert
 
+# Restart x-ui so Xray picks up newly issued certificates (panel runs before edge)
+if systemctl is-active --quiet x-ui 2>/dev/null; then
+  systemctl restart x-ui 2>/dev/null && say "x-ui restarted to load new certificates" || say "warning: x-ui restart failed"
+fi
+
 { printf '%s\n' "$MARKER"; cat "$STREAM_CONF"; } > "$STREAM_DIR/proxyforge-edge.conf"
 { printf '%s\n' "$MARKER"; cat "$HTTP_CONF"; }   > "$CONF_DIR/proxyforge-site.conf"
 chmod 0644 "$STREAM_DIR/proxyforge-edge.conf" "$CONF_DIR/proxyforge-site.conf"

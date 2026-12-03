@@ -576,36 +576,33 @@ if [ "$SKIP_INSTALL" = 0 ]; then
   say "x-ui started (loopback only)"
 
   # --- #17: real login test against seeded credentials
-  # 3x-ui v3.8.0+ requires CSRF token: GET login page first to obtain cookie,
-  # then POST /login with JSON + X-CSRF-Token header.
+  # 3x-ui v3.8.0+: CSRF token from /csrf-token endpoint (JSON .obj field),
+  # session cookie name is '3x-ui'. Fallback: try without CSRF header.
   login_test() {
     local base="$1" user="$2" pass="$3" port="$4"
-    local url="http://127.0.0.1:${port}${base}/login"
-    local code body csrf_token cookie
-    # Step 1: GET login page to establish session and get CSRF token
+    local login_url="http://127.0.0.1:${port}${base}/login"
+    local csrf_url="http://127.0.0.1:${port}${base}/csrf-token"
+    local code csrf_token cookie
+
+    # Step 1: get CSRF token from dedicated endpoint (returns {"obj":"<token>","success":true})
     cookie=$(mktemp)
-    curl -sS -c "$cookie" "$url" >/dev/null 2>&1 || true
-    # Extract CSRF token from cookie (3x-ui uses 'csrf_token' cookie)
-    csrf_token=$(grep -E 'csrf_token' "$cookie" | awk '{print $7}' | head -1)
-    # Step 2: POST login with CSRF token
-    code=$(curl -sS -b "$cookie" -o /tmp/pf_login.json -w '%{http_code}' -X POST "$url" \
+    csrf_token=$(curl -sS -c "$cookie" "$csrf_url" 2>/dev/null | jq -r '.obj // empty' 2>/dev/null || echo "")
+    
+    # Fallback: if no token, try root page (older versions) or proceed without token
+    if [ -z "$csrf_token" ]; then
+      curl -sS -c "$cookie" "http://127.0.0.1:${port}${base}/" >/dev/null 2>&1 || true
+    fi
+
+    # Step 2: POST login with session cookie + CSRF token header
+    code=$(curl -sS -b "$cookie" -o /tmp/pf_login.json -w '%{http_code}' -X POST "$login_url" \
       -H 'Content-Type: application/json' \
       ${csrf_token:+-H "X-CSRF-Token: $csrf_token"} \
       -d "{\"username\":\"$user\",\"password\":\"$pass\"}" 2>/dev/null || echo 000)
     rm -f "$cookie"
+
     if [ "$code" != "200" ]; then
-      say "login test: HTTP $code (expected 200) — retrying without CSRF header"
-      # Retry without CSRF token (some versions don't require it)
-      cookie=$(mktemp)
-      curl -sS -c "$cookie" "$url" >/dev/null 2>&1 || true
-      code=$(curl -sS -b "$cookie" -o /tmp/pf_login.json -w '%{http_code}' -X POST "$url" \
-        -H 'Content-Type: application/json' \
-        -d "{\"username\":\"$user\",\"password\":\"$pass\"}" 2>/dev/null || echo 000)
-      rm -f "$cookie"
-      if [ "$code" != "200" ]; then
-        say "login test: HTTP $code (expected 200)"
-        return 1
-      fi
+      say "login test: HTTP $code (expected 200)"
+      return 1
     fi
     if grep -q '"success":true' /tmp/pf_login.json 2>/dev/null; then
       say "login test: PASS (credentials verified)"

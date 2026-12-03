@@ -351,7 +351,7 @@ else
   XHTTP_KEY="/etc/letsencrypt/live/$DOMAIN_PROXY/privkey.pem"
 fi
 # panel.domain: empty means "same as domain.proxy"
-PANEL_DOMAIN=${PANEL_DOMAIN:-$DOMAIN_PROXY}
+PANEL_DOMAIN=${DOMAIN_PANEL:-$DOMAIN_PROXY}
 
 XRAY_UUID=$(cat /proc/sys/kernel/random/uuid)
 

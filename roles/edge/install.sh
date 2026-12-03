@@ -295,10 +295,9 @@ if [ -n "${DOMAIN_ASSETS:-}" ]; then
   AD=${DOMAIN_ASSETS//./[.]}
   need_re "$STREAM_CONF" "^[[:space:]]*$AD[[:space:]]+127[.]0[.]0[.]1:$PORT_XHTTP_REALITY;"
 fi
-# single stream server block (no server_name), default_server reject block
+# single stream server block (no server_name), map-based routing
 need "$STREAM_CONF" "proxy_pass \$pf_edge_upstream;"
-need "$STREAM_CONF" "default_server;"
-need "$STREAM_CONF" "ssl_reject_handshake on;"
+# stream context has NO default_server block (invalid on same port); reject handled in HTTP context
 
 # HTTP contract (version-aware)
 need "$HTTP_CONF" "return 444;"

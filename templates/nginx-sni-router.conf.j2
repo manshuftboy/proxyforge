@@ -50,9 +50,5 @@ server {
 # On older nginx (Ubuntu 22.04 / 1.18), this block is still valid —
 # ssl_reject_handshake is simply stripped by edge/install.sh at apply time
 # and the cover-site cert + return 444 in the HTTP context handles rejection.
-server {
-    listen {{ edge.listenPort }} default_server;
-    listen [::]:{{ edge.listenPort }} default_server;
-    ssl_preread on;
-    ssl_reject_handshake on;
-}
+# REMOVED: second server block with default_server on same port is invalid in stream context.
+# Rejection is handled by the single default_server on loopback masq port (HTTP context).

@@ -225,6 +225,43 @@ server {
 #PF-PANEL-HTTPS-END
 
 # ---------------------------------------------------------------------------
+# 4) Assets HTTPS proxy (separate domain, same loopback port).
+#    Serves the cover site for XHTTP+REALITY's domain.assets.
+#    No panel paths here — just the static cover site with its own cert.
+# ---------------------------------------------------------------------------
+#PF-ASSETS-BEGIN
+server {
+    listen 127.0.0.1:{{ port.masq }} ssl http2;   #PF-H2-OLD
+    listen 127.0.0.1:{{ port.masq }} ssl;          #PF-H2-NEW
+    http2 on;                                      #PF-H2-NEW
+    server_name {{ domain.assets }};
+    server_tokens off;
+    port_in_redirect off;
+    absolute_redirect off;
+
+    ssl_certificate     /etc/letsencrypt/live/{{ domain.assets }}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/{{ domain.assets }}/privkey.pem;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers off;
+    ssl_session_tickets off;
+
+    include /etc/nginx/proxyforge/botguard/*.conf;
+
+    root /var/www/proxyforge-cover/html;
+    index index.html;
+    error_page 404 /404.html;
+
+    # Scanner noise: no page, no header, no body. Close the socket.
+    location ~ /\.(env|git|aws|ssh|svn|hg)      { return 444; }
+    location ~* \.(php|asp|aspx|jsp|cgi|sh)$    { return 444; }
+    location ~* ^/(wp-login\.php|xmlrpc\.php|wp-admin/|admin\.php|\.well-known/pki-validation/) { return 444; }
+
+    location = /404.html { internal; }
+    location / { try_files $uri $uri/ =404; }
+}
+#PF-ASSETS-END
+
+# ---------------------------------------------------------------------------
 # 4) Anything that is not the configured name (default_server).
 #    nginx >= 1.19.4: ssl_reject_handshake refuses the TLS handshake before a
 #      certificate is chosen, so no hostname leaks.

@@ -61,6 +61,7 @@ acme_names() {  # hostnames for the PRIMARY certificate (edge + panel)
 acme_vhost_names() {  # all hostnames that need webroot challenges (for ACME vhost server_name)
   acme_names
   [ -n "$DOMAIN_CDN" ] && printf '%s\n' "$DOMAIN_CDN"
+  [ -n "${DOMAIN_ASSETS:-}" ] && [ "$DOMAIN_ASSETS" != "$DOMAIN_PROXY" ] && [ "$DOMAIN_ASSETS" != "$PANEL_DOMAIN" ] && printf '%s\n' "$DOMAIN_ASSETS"
 }
 
 cdn_cert_names() {  # hostnames for domain.cdn cert (only when set)
@@ -73,12 +74,25 @@ panel_cert_names() {  # hostnames for panel.domain cert (only when different)
   [ "$PANEL_DOMAIN" = "$DOMAIN_PROXY" ] || printf '%s\n' "$PANEL_DOMAIN"
 }
 
+assets_cert_names() {  # hostnames for domain.assets cert (only when set and different)
+  if [ -n "${DOMAIN_ASSETS:-}" ] && [ "$DOMAIN_ASSETS" != "$DOMAIN_PROXY" ] && [ "$DOMAIN_ASSETS" != "$PANEL_DOMAIN" ]; then
+    printf '%s\n' "$DOMAIN_ASSETS"
+  fi
+}
+
 install_deploy_hook() {  # reload nginx after every renewal, only if config is valid
   install -d -m 0755 "$(dirname -- "$DEPLOY_HOOK")"
   cat > "$DEPLOY_HOOK" <<'EOF'
 #!/bin/sh
 # proxyforge — Certbot deploy hook: reload only when nginx accepts the config.
-nginx -t && systemctl reload nginx
+# Suppress nginx -t success output to avoid Certbot marking hook as errored.
+out=$(nginx -t 2>&1)
+if [ $? -eq 0 ]; then
+  systemctl reload nginx 2>/dev/null || true
+else
+  printf '%s\n' "$out" >&2
+  exit 1
+fi
 EOF
   chmod 0755 "$DEPLOY_HOOK"
 }
@@ -157,6 +171,42 @@ issue_cdn_cert() {  # cert for domain.cdn (Origin-terminated TLS for XHTTP)
     err "warning: CDN cert issuance failed for $DOMAIN_CDN (behind a CDN? use DNS-01)."
     err "warning: XHTTP will be disabled until a valid cert exists at $ccert"
   fi
+}
+
+issue_assets_cert() {  # cert for domain.assets (XHTTP+REALITY cover site)
+  # Only when DOMAIN_ASSETS is set and distinct from proxy/panel.
+  [ -n "${DOMAIN_ASSETS:-}" ] || return 0
+  [ "$DOMAIN_ASSETS" = "$DOMAIN_PROXY" ] && return 0
+  [ "$DOMAIN_ASSETS" = "$PANEL_DOMAIN" ] && return 0
+  command -v certbot >/dev/null 2>&1 || die 4 "certbot is not installed (apt-get install certbot)"
+  [ -n "$ACME_EMAIL" ] || die 2 "edge.acmeEmail is empty — Certbot needs a contact address"
+  local d args="" acert akey
+  acert="/etc/letsencrypt/live/$DOMAIN_ASSETS/fullchain.pem"
+  akey="/etc/letsencrypt/live/$DOMAIN_ASSETS/privkey.pem"
+  while IFS= read -r d; do args="$args -d $d"; done < <(assets_cert_names)
+  say "issuing assets certificate (webroot $WEBROOT):$args"
+  # shellcheck disable=SC2086
+  certbot certonly --webroot -w "$WEBROOT" $args --expand --non-interactive \
+      --agree-tos -m "$ACME_EMAIL" --deploy-hook "$DEPLOY_HOOK" \
+    || die 3 "certbot failed for assets domain — see /var/log/letsencrypt/letsencrypt.log"
+  [ -r "$acert" ] && [ -r "$akey" ] || die 3 "certbot succeeded but assets cert is unreadable"
+  say "assets certificate ready: $acert"
+}
+
+use_webroot_for_renewal_assets() {  # $1 = assets domain
+  [ -n "${DOMAIN_ASSETS:-}" ] || return 0
+  [ "$DOMAIN_ASSETS" = "$DOMAIN_PROXY" ] && return 0
+  [ "$DOMAIN_ASSETS" = "$PANEL_DOMAIN" ] && return 0
+  local f=/etc/letsencrypt/renewal/$1.conf d
+  [ -f "$f" ] || return 0
+  grep -q '^authenticator = webroot' "$f" && return 0
+  sed -i 's|^authenticator = .*|authenticator = webroot|' "$f"
+  grep -q '^webroot_path' "$f" || sed -i "/^\[renewalparams\]/a webroot_path = $WEBROOT," "$f"
+  if ! grep -q '^\[\[webroot_map\]\]' "$f"; then
+    printf '[[webroot_map]]\n' >> "$f"
+    while IFS= read -r d; do printf '%s = %s\n' "$d" "$WEBROOT"; done < <(assets_cert_names) >> "$f"
+  fi
+  say "assets renewal switched to webroot: $f"
 }
 
 use_webroot_for_renewal() {  # $1 = cert name; converts a standalone renewal to webroot
@@ -338,6 +388,16 @@ if [ "$PANEL_DOMAIN" != "$DOMAIN_PROXY" ]; then
   fi
 fi
 
+# assets HTTPS server block when domain.assets differs
+if [ -n "${DOMAIN_ASSETS:-}" ] && [ "$DOMAIN_ASSETS" != "$DOMAIN_PROXY" ] && [ "$DOMAIN_ASSETS" != "$PANEL_DOMAIN" ]; then
+  need "$HTTP_CONF" "server_name $DOMAIN_ASSETS;"
+  if command -v nginx >/dev/null 2>&1 && nginx_ge 1 25 1; then
+    need "$HTTP_CONF" "http2 on;"
+  else
+    need_re "$HTTP_CONF" "listen 127[.]0[.]0[.]1:$PORT_MASQ ssl http2"
+  fi
+fi
+
 # exactly one stream server block (map-based routing), no reject block in stream
 # count server { blocks in stream context
 server_blocks=$(grep -cE "^[[:space:]]*server[[:space:]]*\{" "$STREAM_CONF" || true)
@@ -498,6 +558,10 @@ fi
 
 # Origin-terminated TLS cert for domain.cdn (XHTTP) — warn on failure
 issue_cdn_cert
+
+# XHTTP+REALITY cover cert for domain.assets — hard error if missing (nginx -t needs it)
+issue_assets_cert
+use_webroot_for_renewal_assets "$DOMAIN_ASSETS"
 
 # Restart x-ui so Xray picks up newly issued certificates (panel runs before edge)
 if systemctl is-active --quiet x-ui 2>/dev/null; then

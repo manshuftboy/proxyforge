@@ -198,6 +198,9 @@ cfg.setdefault("domain.assets", "")
 cfg.setdefault("port.xhttpReality", "")
 xhttp_reality_on = (cfg.get("panel.inboundXhttpReality") == "true"
                     and bool(cfg.get("domain.assets")))
+# assets HTTPS block: only when domain.assets is set and differs from other domains
+assets_on = bool(cfg.get("domain.assets"))
+assets_https_on = assets_on and cfg["domain.assets"] != cfg["domain.proxy"] and cfg["domain.assets"] != cfg.get("panel.domain", "")
 written = 0
 for src in files:
     # skip CDN-specific template entirely when XHTTP is disabled
@@ -238,6 +241,9 @@ for src in files:
     if not xhttp_reality_on:
         # no assets subdomain / inbound disabled: drop its SNI route
         body = strip_block(body, "#PF-XHTTP-REALITY-SNI-BEGIN", "#PF-XHTTP-REALITY-SNI-END")
+    if not assets_https_on:
+        # no assets HTTPS block: drop the assets server block
+        body = strip_block(body, "#PF-ASSETS-BEGIN", "#PF-ASSETS-END")
     if not cfg.get("hysteria.geoipFile"):
         # no geoip.dat path configured: drop the geoip ACL lines
         body = strip_block(body, "#PF-HY-GEOIP-BEGIN", "#PF-HY-GEOIP-END")

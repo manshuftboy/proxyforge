@@ -267,10 +267,10 @@ panel_bcrypt_hash() {
 
 PANEL_BCRYPT=$(panel_bcrypt_hash "$PPASS") || die 3 "cannot generate bcrypt hash (need htpasswd or python3-bcrypt)"
 
-python3 - "$CFG" "$DB" "$KEYS" "$PANEL_BCRYPT" "$PUSER" <<'PY' || die 3 "seeding failed"
+python3 - "$CFG" "$DB" "$KEYS" "$PANEL_BCRYPT" "$PUSER" "$REMARK_REALITY" "$REMARK_XHTTP" "$REMARK_XHTTP_REALITY" <<'PY' || die 3 "seeding failed"
 import json, os, re, sqlite3, sys, time
 
-cfg_p, db_p, keys_d, panel_bcrypt, panel_user = sys.argv[1:6]
+cfg_p, db_p, keys_d, panel_bcrypt, panel_user, rem_real, rem_xhttp, rem_xr = sys.argv[1:9]
 
 def flat(path):
     d = {}
@@ -358,7 +358,39 @@ for k, v in settings.items():
     put(k, v)
 
 # xrayTemplateConfig must be valid JSON (double quotes), not Python repr
+# Includes api, stats, policy, inbounds (dokodemo-door for stats API on 127.0.0.1:62789)
+# so 3x-ui can read client/inbound traffic and enforce quotas / first-connect timers.
 xray_tpl = {
+    "api": {
+        "tag": "api",
+        "services": ["HandlerService", "LoggerService", "StatsService"],
+    },
+    "stats": {},
+    "policy": {
+        "levels": {
+            "0": {
+                "statsUserDownlink": True,
+                "statsUserUplink": True,
+            }
+        },
+        "system": {
+            "statsInboundDownlink": True,
+            "statsInboundUplink": True,
+            "statsOutboundDownlink": True,
+            "statsOutboundUplink": True,
+        },
+    },
+    "inbounds": [
+        {
+            "listen": "127.0.0.1",
+            "port": 62789,
+            "protocol": "dokodemo-door",
+            "settings": {
+                "address": "127.0.0.1",
+            },
+            "tag": "api",
+        }
+    ],
     "routing": {
         "domainStrategy": "AsIs",
         "rules": [
@@ -383,6 +415,11 @@ if not cur.fetchone():
 else:
     print(f"users table: user={panel_user} already exists, keeping existing hash")
 db.commit()
+
+# Use remark values from config/env, with defaults matching schema
+rem_real = cfg.get("panel.remarkReality", "proxyforge-reality")
+rem_xhttp = cfg.get("panel.remarkXhttp", "proxyforge-xhttp")
+rem_xr = cfg.get("panel.remarkXhttpReality", "proxyforge-xhttp-reality")
 
 icols = cols("inbounds")
 uuid = cfg["xray.uuid"]
@@ -420,7 +457,7 @@ def inbound_specs():
                 },
             },
         }
-        specs.append(("proxyforge-reality", int(cfg["port.reality"]),
+        specs.append((rem_real, int(cfg["port.reality"]),
                       "vless", settings_json, stream, "proxyforge-reality"))
     if cfg.get("panel.inboundXhttp") == "true":
         cdn = cfg.get("domain.cdn", "")
@@ -447,7 +484,7 @@ def inbound_specs():
                 "xhttpSettings": {"path": cfg["xhttp.path"],
                                   "mode": cfg["xhttp.mode"], "host": cdn},
             }
-            specs.append(("proxyforge-xhttp", int(cfg["port.xhttp"]),
+            specs.append((rem_xhttp, int(cfg["port.xhttp"]),
                           "vless", settings_json, stream, "proxyforge-xhttp"))
     if cfg.get("panel.inboundXhttpReality") == "true":
         assets = cfg.get("domain.assets", "")
@@ -488,7 +525,7 @@ def inbound_specs():
                     "host": assets,
                 },
             }
-            specs.append(("proxyforge-xhttp-reality", int(cfg["port.xhttpReality"]),
+            specs.append((rem_xr, int(cfg["port.xhttpReality"]),
                           "vless", settings_json, stream, "proxyforge-xhttp-reality"))
     return specs
 
@@ -620,6 +657,23 @@ if [ "$SKIP_INSTALL" = 0 ]; then
     die 3 "panel subPort $SUBPORT bound to 0.0.0.0 — must be 127.0.0.1 only"
   fi
   say "bind check: panel subPort $SUBPORT correctly bound to 127.0.0.1"
+
+  # --- #20: verify xray stats API port (62789) binds to 127.0.0.1
+  # Xray core spawned by 3x-ui needs this to report traffic stats and client usage.
+  # Allow up to 10s for Xray to start listening on 62789.
+  xray_stats_ok=0
+  for _ in $(seq 1 10); do
+    if ss -Hltn "sport = :62789" 2>/dev/null | grep -q "127.0.0.1:62789"; then
+      xray_stats_ok=1
+      break
+    fi
+    sleep 1
+  done
+  if [ "$xray_stats_ok" -eq 1 ]; then
+    say "xray stats API check: 127.0.0.1:62789 is listening (traffic accounting active)"
+  else
+    say "xray stats API check: 127.0.0.1:62789 not yet listening — may take a few seconds"
+  fi
 fi
 
 say ""

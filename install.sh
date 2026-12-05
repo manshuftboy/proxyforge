@@ -126,6 +126,14 @@ ask() {  # ask VAR "prompt" default
   printf -v "$name" '%s' "${ans:-$def}"
 }
 
+# sanitize remark string: strip leading/trailing whitespace, newlines, limit to 64 chars
+sanitize_remark() {
+  local val=$1 def=$2
+  val=$(printf '%s' "$val" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+  if [ -z "$val" ]; then val="$def"; fi
+  printf '%.64s' "$val"
+}
+
 # lowercase all domain answers automatically
 lcase() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 
@@ -161,6 +169,14 @@ ask DOMAIN_SUB "domain.sub (subscription subdomain, optional, defaults to domain
 DOMAIN_SUB=$(lcase "$DOMAIN_SUB")
 ask MASQ_SITE "cover site (local = bundled site, or a domain to impersonate)" "local"
 ask PANEL_VERSION "3x-ui version (3.8.0 | latest)" "3.8.0"
+
+# Inbound remarks (custom display names in 3x-ui panel & client links)
+ask REMARK_REALITY "REALITY TCP inbound remark" "proxyforge-reality"
+REMARK_REALITY=$(sanitize_remark "$REMARK_REALITY" "proxyforge-reality")
+ask REMARK_XHTTP "XHTTP inbound remark" "proxyforge-xhttp"
+REMARK_XHTTP=$(sanitize_remark "$REMARK_XHTTP" "proxyforge-xhttp")
+ask REMARK_XHTTP_REALITY "REALITY XHTTP inbound remark" "proxyforge-xhttp-reality"
+REMARK_XHTTP_REALITY=$(sanitize_remark "$REMARK_XHTTP_REALITY" "proxyforge-xhttp-reality")
 
 PANEL_TAG=$(resolve_panel_ver "$PANEL_VERSION")
 
@@ -331,18 +347,24 @@ PANEL_ENABLED=true PANEL_PORT=2053 PANEL_SUBPORT=2096 PANEL_USER="$PANEL_USER" \
 KEYS_DIR=config/keys \
 HYSTERIA_ENABLED="$HYSTERIA_ENABLED" \
 DOMAIN_PANEL="$DOMAIN_PANEL" PANEL_DOMAIN="$DOMAIN_PANEL" \
+REMARK_REALITY="$REMARK_REALITY" \
+REMARK_XHTTP="$REMARK_XHTTP" \
+REMARK_XHTTP_REALITY="$REMARK_XHTTP_REALITY" \
   run scripts/bootstrap.sh --force </dev/null
 
 # wizard values that bootstrap does not model, written with python (idempotent)
-/usr/bin/python3 - "$ROOT/config/config.yaml" "$PANEL_ENABLED" "$HYSTERIA_ENABLED" "$DOMAIN_PROXY" "$DOMAIN_PANEL" <<'PY'
+/usr/bin/python3 - "$ROOT/config/config.yaml" "$PANEL_ENABLED" "$HYSTERIA_ENABLED" "$DOMAIN_PROXY" "$DOMAIN_PANEL" "$REMARK_REALITY" "$REMARK_XHTTP" "$REMARK_XHTTP_REALITY" <<'PY'
 import re, sys
-cfg_p, panel_on, hy_on, domain_proxy, domain_panel = sys.argv[1:6]
+cfg_p, panel_on, hy_on, domain_proxy, domain_panel, rem_real, rem_xhttp, rem_xr = sys.argv[1:9]
 want = {
     "panel.enabled": panel_on,
     "panel.bind": "127.0.0.1",
     "panel.subBind": "127.0.0.1",
     "domain.panel": domain_panel,
     "panel.domain": domain_panel,
+    "panel.remarkReality": rem_real,
+    "panel.remarkXhttp": rem_xhttp,
+    "panel.remarkXhttpReality": rem_xr,
     "tls.certFile": f"/etc/letsencrypt/live/{domain_proxy}/fullchain.pem",
     "tls.keyFile": f"/etc/letsencrypt/live/{domain_proxy}/privkey.pem",
     "hysteria.listenPort": "443",

@@ -104,6 +104,26 @@ panel.inboundXhttp: bool required
 panel.inboundXhttpReality: bool optional
 panel.inboundHysteria: bool required
 
+# panel remarks (optional custom display names in 3x-ui / credentials links)
+panel.remarkReality:
+  type: string
+  required: false
+  default: "proxyforge-reality"
+  pattern: '^[^"''\r\n]{1,64}$'
+  description: "Display remark for REALITY TCP inbound"
+panel.remarkXhttp:
+  type: string
+  required: false
+  default: "proxyforge-xhttp"
+  pattern: '^[^"''\r\n]{1,64}$'
+  description: "Display remark for XHTTP inbound"
+panel.remarkXhttpReality:
+  type: string
+  required: false
+  default: "proxyforge-xhttp-reality"
+  pattern: '^[^"''\r\n]{1,64}$'
+  description: "Display remark for REALITY XHTTP inbound"
+
 # --- paths ------------------------------------------------------------------
 keys.dir: string required ^[A-Za-z0-9._/-]+$
 

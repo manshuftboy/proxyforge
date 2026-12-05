@@ -441,6 +441,9 @@ panel.inboundReality: true
 panel.inboundXhttp: true
 panel.inboundXhttpReality: $([ -n "${DOMAIN_ASSETS:-}" ] && echo true || echo false)
 panel.inboundHysteria: false
+panel.remarkReality: $REMARK_REALITY
+panel.remarkXhttp: $REMARK_XHTTP
+panel.remarkXhttpReality: $REMARK_XHTTP_REALITY
 
 keys.dir: $KEYS_DIR
 

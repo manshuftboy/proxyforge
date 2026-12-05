@@ -133,7 +133,7 @@ reality_params = {
 reality_link = "vless://%s@%s?%s#%s" % (
     m["uuid"], reality_addr,
     "&".join("%s=%s" % (k, enc(v)) for k, v in reality_params.items()),
-    enc(m["title"] + "-reality"))
+    enc(m.get("panel.remarkReality", m["title"] + "-reality")))
 
 # --- XHTTP-CDN (Origin-terminated TLS on domain.cdn, no flow, type=xhttp) --
 # Present only when domain.cdn is non-empty (XHTTP enabled).
@@ -148,7 +148,7 @@ if m.get("domain_cdn"):
     x_link = "vless://%s@%s?%s#%s" % (
         m["uuid"], x_addr,
         "&".join("%s=%s" % (k, enc(v)) for k, v in x_params.items()),
-        enc(m["title"] + "-xhttp"))
+        enc(m.get("panel.remarkXhttp", m["title"] + "-xhttp")))
 
 # --- XHTTP+REALITY (assets domain, REALITY handshake, type=xhttp) -----------
 # Present only when domain.assets + its keypair are set. Public entry is the
@@ -166,7 +166,7 @@ if m.get("domain_assets") and m.get("pub_assets"):
     xr_link = "vless://%s@%s?%s#%s" % (
         m["uuid"], xr_addr,
         "&".join("%s=%s" % (k, enc(v)) for k, v in xr_params.items() if v != ""),
-        enc(m["title"] + "-xhttp-reality"))
+        enc(m.get("panel.remarkXhttpReality", m["title"] + "-xhttp-reality")))
 
 # --- Hysteria2 (UDP) ----------------------------------------------------------
 hy = "hysteria2://%s@%s:%s?sni=%s&insecure=1" % (
